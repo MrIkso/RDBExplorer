@@ -96,7 +96,7 @@ namespace RDBExplorer.Core.Formats.LayeredFile
                     if (entry.IsCompressed == 1)
                     {
                         byte[] rawData = reader.ReadBytes((int)entry.Size);
-                        finalData = CompressUtils.DecompressAssetsBin(rawData);
+                        finalData = CompressUtils.DecompressAssetsBin(rawData, entry.UncompressedSize);
                     }
                     else
                     {

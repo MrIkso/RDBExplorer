@@ -1,10 +1,13 @@
-﻿using System.IO.Compression;
+﻿using System.Buffers.Binary;
+using System.IO.Compression;
 using System.Text;
 
 namespace RDBExplorer.Utils
 {
     public static class CompressUtils
     {
+        private const int ChunkBlockSize = 16 * 1024;   // 16 KiB raw block before compression
+      
         public static byte[] DecompressZlibChunk(byte[] compressedData, int decompressedSize)
         {
             using (var msInput = new MemoryStream(compressedData))
@@ -18,152 +21,112 @@ namespace RDBExplorer.Utils
             }
         }
 
-        public static byte[] DecompressAssetsBin(byte[] input)
+        /// <summary>
+        /// Decompresses a sequential chunked-zlib container used inside LFMB (.bin) archives.
+        /// </summary>
+        /// <param name="raw">Entry payload as stored in the archive (entry.Size bytes).</param>
+        /// <param name="uncompressedDataSize">Entry.UncompressedSize from the archive table.</param>
+        /// <param name="comp">Entry.IsCompressed != 0.</param>
+        public static byte[] DecompressAssetsBin(byte[] raw, long uncompressedDataSize)
         {
-            if (input == null || input.Length < 6)
-            {
-                return Array.Empty<byte>();
-            }
+            if (raw == null)
+                throw new ArgumentNullException(nameof(raw));
 
-            using (var msInput = new MemoryStream(input))
-            using (var msOutput = new MemoryStream())
-            using (var reader = new BinaryReader(msInput, Encoding.Default, true))
-            {
-                List<long> chunksOffsets = new List<long>();
+            using var output = new MemoryStream();
+            int pos = 0;
 
-                // search all compressed blocks
-                while (msInput.Position <= msInput.Length - 6)
+            while (output.Length < uncompressedDataSize)
+            {
+                // Need at least the 4-byte header to continue (pos + 4 <= len(raw))
+                if (pos + 4 > raw.Length)
+                    break;
+
+                uint header = BinaryPrimitives.ReadUInt32LittleEndian(raw.AsSpan(pos));
+                pos += 4;
+
+                int csize = (int)(header & 0x7FFF);
+                if (csize == 0)
+                    break; // terminator chunk
+
+               
+                if (pos + csize > raw.Length)
+                    csize = raw.Length - pos;
+
+                if ((header & 0x8000) != 0)
                 {
-                    // 16 byte aligment
-                    if (msInput.Position % 16 != 0)
-                        msInput.Position = (msInput.Position + 15) & ~15;
-
-                    if (msInput.Position > msInput.Length - 6)
-                        break;
-
-                    long currentPos = msInput.Position;
-                    uint uncompressedSize = reader.ReadUInt32();
-                    ushort magic = reader.ReadUInt16();
-
-                    // 78 9C
-                    if (uncompressedSize > 0 && uncompressedSize <= 0x10000 && magic == 0x9C78)
+                    // zlib chunk: decompress as much as the stream yields
+                    using (var msInput = new MemoryStream(raw, pos, csize, writable: false))
+                    using (var zlib = new ZLibStream(msInput, CompressionMode.Decompress))
                     {
-                        //Console.WriteLine($"Block size {uncompressedSize}");
-                        chunksOffsets.Add(currentPos);
-                        msInput.Position = currentPos + 16;
-                    }
-                    else
-                    {
-                        msInput.Position = currentPos + 16;
+                        zlib.CopyTo(output);
+                        if (output.Length == 0)
+                            throw new InvalidDataException($"Zlib chunk at offset {pos - 4} produced no data (truncated stream?).");
                     }
                 }
-
-               /* Console.WriteLine($"found blocks: {chunksOffsets.Count}");*/
-
-                // decompress blocks
-                for (int i = 0; i < chunksOffsets.Count; i++)
+                else
                 {
-                    long startOffset = chunksOffsets[i];
-                    long nextOffset = (i + 1 < chunksOffsets.Count) ? chunksOffsets[i + 1] : msInput.Length;
-
-                    msInput.Position = startOffset;
-                    uint expectedUncompressedSize = reader.ReadUInt32();
-
-                    int compressedSize = (int)(nextOffset - startOffset - 4);
-                    if (compressedSize <= 0)
-                    {
-                        continue;
-                    }
-
-                    byte[] compressedData = reader.ReadBytes(compressedSize);
-
-                    using (var msChunk = new MemoryStream(compressedData))
-                    using (var zlib = new ZLibStream(msChunk, CompressionMode.Decompress))
-                    {
-                        byte[] decompressedBuffer = new byte[expectedUncompressedSize];
-                        int bytesRead = 0;
-
-                        while (bytesRead < expectedUncompressedSize)
-                        {
-                            int r = zlib.Read(decompressedBuffer, bytesRead, (int)expectedUncompressedSize - bytesRead);
-                            if (r <= 0)
-                            {
-                                break;
-                            }
-                            bytesRead += r;
-                        }
-                        msOutput.Write(decompressedBuffer, 0, bytesRead);
-                    }
+                    // raw (stored) chunk: copy as-is
+                    output.Write(raw, pos, csize);
                 }
 
-                return msOutput.ToArray();
+                pos += csize;
+
+                // align to 16 bytes
+                pos = (pos + 15) & ~15;
             }
+
+            if (output.Length != uncompressedDataSize)
+                throw new InvalidDataException($"Decompressed size mismatch: got {output.Length}, expected {uncompressedDataSize}.");
+
+            return output.ToArray();
         }
 
         /// <summary>
-        /// NOT USABLE
+        /// Compressed only when zlib actually saves space and the result fits 15 bits;
+        /// otherwise the block is stored raw. Every block is padded to 16 bytes.
         /// </summary>
-        /// <param name="input"></param>
-        /// <returns></returns>
-        public static byte[] CompressAssetsBin(byte[] input)
+        public static byte[] CompressAssetsBin(byte[] data)
         {
-            if (input == null || input.Length == 0)
+            if (data == null)
+                throw new ArgumentNullException(nameof(data));
+
+            using var output = new MemoryStream();
+            Span<byte> header = stackalloc byte[4];
+
+            for (int i = 0; i < data.Length; i += ChunkBlockSize)
             {
-                return Array.Empty<byte>();
-            }
+                int blockSize = Math.Min(ChunkBlockSize, data.Length - i);
 
-            // Use 42 KB for the chunk size as requested (Must be <= 64 KB for your decompressor)
-            const int CHUNK_SIZE = 32 * 1024;
-            // Internal paging size for the zlib write process
-            const int INTERNAL_PAGE_SIZE = 16 * 1024;
-
-            using (var msOutput = new MemoryStream())
-            {
-                int position = 0;
-
-                while (position < input.Length)
+                byte[] compressed;
+                using (var msTemp = new MemoryStream())
                 {
-                    // Ensure 16-byte alignment for the START of the block
-                    
-                    long currentPos = msOutput.Position;
-                    int paddingToAlign = (int)((16 - (currentPos % 16)) % 16);
-                    if (paddingToAlign > 0)
+                    using (var zlib = new ZLibStream(msTemp, CompressionLevel.Optimal, leaveOpen: true))
                     {
-                        msOutput.Write(new byte[paddingToAlign], 0, paddingToAlign);
+                        zlib.Write(data, i, blockSize);
                     }
-
-                    // Determine the size of the current raw data chunk
-                    int currentUncompressedSize = Math.Min(CHUNK_SIZE, input.Length - position);
-
-                    // Write the Block Header: Uncompressed Size (4 bytes)
-                    msOutput.Write(BitConverter.GetBytes((uint)currentUncompressedSize), 0, 4);
-
-                    // Compress the data using ZLib
-                    // The Decompressor expects the magic 0x9C78 (78 9C) immediately after the 4-byte size
-                    using (var msTemp = new MemoryStream())
-                    {
-                        using (var zlib = new ZLibStream(msTemp, CompressionLevel.Optimal, leaveOpen: true))
-                        {
-                            int bytesWrittenInChunk = 0;
-                            while (bytesWrittenInChunk < currentUncompressedSize)
-                            {
-                                int toWrite = Math.Min(INTERNAL_PAGE_SIZE, currentUncompressedSize - bytesWrittenInChunk);
-                                zlib.Write(input, position + bytesWrittenInChunk, toWrite);
-                                bytesWrittenInChunk += toWrite;
-                            }
-                        }
-
-                        // Write the compressed payload to the main stream
-                        byte[] compressedData = msTemp.ToArray();
-                        msOutput.Write(compressedData, 0, compressedData.Length);
-                    }
-
-                    // Move to the next chunk of raw data
-                    position += currentUncompressedSize;
+                    compressed = msTemp.ToArray();
                 }
 
-                return msOutput.ToArray();
+                if (compressed.Length < blockSize && compressed.Length < 0x7FFF)
+                {
+                    BinaryPrimitives.WriteUInt32LittleEndian(header, 0x8000 | (uint)compressed.Length);
+                    output.Write(header);
+                    output.Write(compressed, 0, compressed.Length);
+                }
+                else
+                {
+                    // zlib gave no win (or result too big for the 15-bit size field) -> store raw
+                    BinaryPrimitives.WriteUInt32LittleEndian(header, (uint)blockSize);
+                    output.Write(header);
+                    output.Write(data, i, blockSize);
+                }
+
+                int pad = (16 - (int)(output.Length % 16)) % 16;
+                if (pad > 0)
+                    output.Write(new byte[pad], 0, pad);
             }
+
+            return output.ToArray();
         }
     }
 }
