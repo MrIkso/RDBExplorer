@@ -333,6 +333,7 @@ namespace RDBExplorer.Utils
                 0x8687A049 => new("HighlightPass2"),
                 0xEB1BE016 => new("CombinedArray"),
                 0x2EEA1225 => new("ForBake"),
+                0x89A0FF77 => new("StreamingSDF", ".ssdf"),
 
                 _ => new($"Unknown_0x{typeId:X8}", "")
             };
