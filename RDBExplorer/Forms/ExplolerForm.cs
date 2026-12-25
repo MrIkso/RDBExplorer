@@ -30,6 +30,9 @@ namespace RDBExplorer.Forms
             InitializeComponent();
             SetupListView();
             SetupContextMenu();
+            SetupInlinePreview();
+            SetupContainerBrowser();
+            SetupDarkMode();
             archiveList.ColumnClick += ArchiveList_ColumnClick;
         }
 
@@ -47,6 +50,44 @@ namespace RDBExplorer.Forms
             archiveList.VirtualMode = true;
             archiveList.VirtualListSize = 0;
             archiveList.RetrieveVirtualItem += ArchiveList_RetrieveVirtualItem;
+            archiveList.SelectedIndexChanged += ArchiveList_SelectedIndexChanged;
+            archiveList.VirtualItemsSelectionRangeChanged += ArchiveList_VirtualItemsSelectionRangeChanged;
+            // The Hash column is the last column; use all remaining list width so
+            // the header/body never expose an unthemed strip to its right.
+            archiveList.Resize += (_, _) => FillHashColumn();
+            archiveList.ColumnWidthChanged += (_, _) => FillHashColumn();
+            archiveList.HandleCreated += (_, _) =>
+            {
+                if (!IsDisposed && IsHandleCreated)
+                    BeginInvoke(new Action(FillHashColumn));
+            };
+            Shown += (_, _) => FillHashColumn();
+        }
+
+        private bool _fillingHashColumn;
+
+        private void FillHashColumn()
+        {
+            if (_fillingHashColumn || !archiveList.IsHandleCreated ||
+                archiveList.Columns.Count < 5 || archiveList.ClientSize.Width <= 0)
+                return;
+
+            // ClientSize excludes the native vertical scrollbar when visible.
+            // When the other columns cannot fit, retain a readable minimum Hash
+            // width and allow normal horizontal scrolling instead of clipping.
+            int fixedWidth = 0;
+            for (int i = 0; i < archiveList.Columns.Count - 1; i++)
+                fixedWidth += archiveList.Columns[i].Width;
+
+            int target = Math.Max(100, archiveList.ClientSize.Width - fixedWidth);
+            ColumnHeader hash = archiveList.Columns[archiveList.Columns.Count - 1];
+            if (hash.Width == target) return;
+            try
+            {
+                _fillingHashColumn = true;
+                hash.Width = target;
+            }
+            finally { _fillingHashColumn = false; }
         }
 
         private void SetupContextMenu()
@@ -155,6 +196,7 @@ namespace RDBExplorer.Forms
             });
 
             archiveList.Invalidate();
+            QueueSelectedResourcePreview();
         }
 
         private void ArchiveList_RetrieveVirtualItem(object sender, RetrieveVirtualItemEventArgs e)
@@ -186,6 +228,7 @@ namespace RDBExplorer.Forms
                 ofd.Filter = "RDB Files|*.rdb";
                 if (ofd.ShowDialog() == DialogResult.OK)
                 {
+                    ResetInlinePreview();
                     toolStripStatusLabel.Text = "Loading RDB and RDX index...";
 
                     await Task.Run(() =>
@@ -205,7 +248,8 @@ namespace RDBExplorer.Forms
                     generateModelDatabaseToolStripMenuItem.Enabled = true;
 
                     PopulateTypeFilter();
-                    ShowFiles();
+                    PopulateContainerBrowser();
+                    ShowFiles(filterBox.Text);
                 }
             }
         }
@@ -221,7 +265,9 @@ namespace RDBExplorer.Forms
 
             toolStripStatusLabel.Text = "Filtering...";
 
-            var search = filter.ToLower().Trim();
+            var search = filter.Trim();
+            var selectedContainer = _selectedContainerPath;
+            var archive = _archiveExploler;
             var checkedTypes = new HashSet<string>(typeFilterComboBox.CheckedItems.Cast<string>());
             bool hasTypeFilter = checkedTypes.Count > 0;
             bool hasTextFilter = !string.IsNullOrEmpty(search);
@@ -230,7 +276,9 @@ namespace RDBExplorer.Forms
             {
                 var results = await Task.Run(() =>
                 {
-                    IEnumerable<RDBEntry> query = _archiveExploler.RDBEntries;
+                    IEnumerable<RDBEntry> query = archive.RDBEntries;
+                    if (selectedContainer != null)
+                        query = query.Where(e => string.Equals(e.Location?.ContainerPath, selectedContainer, StringComparison.OrdinalIgnoreCase));
                     if (hasTypeFilter)
                     {
                         query = query.Where(e => checkedTypes.Contains(e.TypeName ?? "Unknown"));
@@ -240,6 +288,7 @@ namespace RDBExplorer.Forms
                         query = query.Where(entry =>
                             (entry.Name != null && entry.Name.Contains(search, StringComparison.OrdinalIgnoreCase)) ||
                             (entry.TypeName != null && entry.TypeName.Contains(search, StringComparison.OrdinalIgnoreCase)) ||
+                            (entry.Location?.ContainerPath?.Contains(search, StringComparison.OrdinalIgnoreCase) == true) ||
                             $"0x{entry.FileKtid:X8}".Contains(search, StringComparison.OrdinalIgnoreCase)
                         );
                     }
@@ -247,9 +296,16 @@ namespace RDBExplorer.Forms
                     return query.ToList();
                 }, token);
 
+                token.ThrowIfCancellationRequested();
+                ResetInlinePreview();
                 _filteredDisplayList = results;
                 archiveList.VirtualListSize = _filteredDisplayList.Count;
+                // Changing the row count can show/hide the vertical scrollbar,
+                // which changes the horizontal space available for Hash.
+                if (archiveList.IsHandleCreated)
+                    BeginInvoke(new Action(FillHashColumn));
                 archiveList.Invalidate();
+                QueueSelectedResourcePreview();
 
                 toolStripStatusLabel.Text = $"Files shown: {_filteredDisplayList.Count} / Total: {_archiveExploler.RDBEntries.Count}";
             }
@@ -916,6 +972,16 @@ namespace RDBExplorer.Forms
 
         private void archiveList_KeyDown(object sender, KeyEventArgs e)
         {
+            if (!e.Control && !e.Alt && !e.Shift &&
+                ((e.KeyCode == Keys.Right && NavigateWithinSelectedG1T(1)) ||
+                 (e.KeyCode == Keys.Left && NavigateWithinSelectedG1T(-1)) ||
+                 (e.KeyCode == Keys.Down && NavigateInlineVertical(1)) ||
+                 (e.KeyCode == Keys.Up && NavigateInlineVertical(-1))))
+            {
+                e.SuppressKeyPress = true;
+                e.Handled = true;
+                return;
+            }
             if (e.Control && e.KeyCode == Keys.A)
             {
                 SelectAllItems();
