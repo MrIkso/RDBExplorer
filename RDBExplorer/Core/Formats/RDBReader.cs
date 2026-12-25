@@ -71,7 +71,7 @@ namespace RDBExplorer.Core.Formats
                             Version = reader.ReadInt32(),
                             HeaderSize = reader.ReadInt32()
                         },
-                        SystemId = (KoeiPlatform)reader.ReadInt32(),
+                        SystemId = reader.ReadUInt32(),
                         LinkParamSize = reader.ReadInt64(),
                         FileSize = reader.ReadInt64(),
                         PropertySize = reader.ReadUInt32(),
@@ -102,7 +102,7 @@ namespace RDBExplorer.Core.Formats
                         }
                     }
 
-                    Console.WriteLine($"Curretn position: 0x{fs.Position:X}");
+                   // Console.WriteLine($"Curretn position: 0x{fs.Position:X}");
                     entry.LocationOffsetInRDB = fs.Position;
                     int metadataSize = (int)entry.LinkParamSize;
                     ParseLocation(reader, entry, metadataSize);
@@ -136,7 +136,7 @@ namespace RDBExplorer.Core.Formats
 
             byte firstByte = reader.ReadByte();
 
-            // Binary RDX address format (Feldspar RDBAddressInfo.TryParse)
+            // Binary RDX address format
             if (firstByte == 0x01)
             {
                 int addressSize = metadataSize - 5;

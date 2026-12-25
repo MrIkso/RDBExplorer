@@ -128,7 +128,7 @@ namespace RDBExplorer.Core.Models
     public class RDBEntry
     {
         public KTGLHeader KTGLHeader { get; set; }
-        public KoeiPlatform SystemId { get; set; }
+        public uint SystemId { get; set; }
         public long LinkParamSize { get; set; }
         public long FileSize { get; set; }
         public uint PropertySize { get; set; }
