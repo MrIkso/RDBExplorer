@@ -1,4 +1,5 @@
-﻿using System.Buffers.Binary;
+﻿using RDBExplorer.Core.Models;
+using System.Buffers.Binary;
 using System.IO.Compression;
 using System.Text;
 
@@ -19,6 +20,65 @@ namespace RDBExplorer.Utils
                 }
                 return msOutput.ToArray();
             }
+        }
+
+        public static byte[] DecompressRdbResource(BinaryReader reader, RDBStorageFlags storageType, long uncompressedSize)
+        {
+            if (uncompressedSize == 0)
+            {
+                return Array.Empty<byte>();
+            }
+
+            if (storageType == RDBStorageFlags.CompressionNone)
+            {
+                return reader.ReadBytes(checked((int)uncompressedSize));
+            }
+
+            byte[] outputBuffer = new byte[checked((int)uncompressedSize)];
+            long bufferOffset = 0;
+
+            while (bufferOffset < uncompressedSize)
+            {
+                int remaining = checked((int)Math.Min(ChunkBlockSize, uncompressedSize - bufferOffset));
+
+                switch (storageType)
+                {
+                    case RDBStorageFlags.CompressionZlib:
+                    {
+                        uint compressedSize = reader.ReadUInt32();
+                        if (compressedSize == 0 || compressedSize == 0xFFFFFFFF)
+                            return outputBuffer;
+
+                        byte[] compressedChunk = reader.ReadBytes((int)compressedSize);
+                        byte[] decompressedChunk = DecompressZlibChunk(compressedChunk, remaining);
+                        Buffer.BlockCopy(decompressedChunk, 0, outputBuffer, (int)bufferOffset, decompressedChunk.Length);
+                        bufferOffset += decompressedChunk.Length;
+                        continue;
+                    }
+                    case RDBStorageFlags.CompressionChecksumZlib:
+                    {
+                        ushort compressedSize = reader.ReadUInt16();
+                        if (compressedSize == 0)
+                            return outputBuffer;
+
+                        reader.BaseStream.Seek(8, SeekOrigin.Current); // skip 64-bit checksum
+
+                        byte[] compressedChunk = reader.ReadBytes(compressedSize);
+                        byte[] decompressedChunk = DecompressZlibChunk(compressedChunk, remaining);
+                        Buffer.BlockCopy(decompressedChunk, 0, outputBuffer, (int)bufferOffset, decompressedChunk.Length);
+                        bufferOffset += decompressedChunk.Length;
+                        continue;
+                    }
+                    case RDBStorageFlags.CompressionLz4:
+                        throw new NotSupportedException("LZ4 compression is not supported yet.");
+                    case RDBStorageFlags.CompressionXorZlib:
+                        throw new NotSupportedException("XorZlib compression is not supported yet.");
+                    default:
+                        throw new NotSupportedException($"Unsupported RDB storage type: {storageType}");
+                }
+            }
+
+            return outputBuffer;
         }
 
         /// <summary>

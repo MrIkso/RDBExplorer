@@ -1,11 +1,12 @@
-﻿using RDBExplorer.Core.Models;
+﻿using RDBExplorer.Core.Formats.ObjectDatabaseFile;
+using RDBExplorer.Core.Models;
+using RDBExplorer.Utils;
 using System.Text;
 
 namespace RDBExplorer.Core.Formats
 {
     public class RDBReader
     {
-        private const int RDB_ENTRY_HEADER_SIZE = 48;
         private RDBHeader _RDBHeader;
         private List<RdxEntry> rdxEntries;
 
@@ -28,53 +29,92 @@ namespace RDBExplorer.Core.Formats
                 if (headerMagic != "_DRK")
                     throw new Exception("Not a valid RDB file");
 
+                int version = reader.ReadInt32();
+                int headerSize = reader.ReadInt32();
+                int systemId = reader.ReadInt32();
+                int fileCount = reader.ReadInt32();
+                uint databaseId = reader.ReadUInt32();
+                int pathLen = Math.Max(0, headerSize - 24);
+                string folderPath = pathLen > 0
+                    ? Encoding.ASCII.GetString(reader.ReadBytes(pathLen)).TrimEnd('\0')
+                    : string.Empty;
+
                 _RDBHeader = new RDBHeader
                 {
-                    Magic = headerMagic,
-                    Version = reader.ReadInt32(),
-                    HeaderSize = reader.ReadInt32(),
-                    SystemId = reader.ReadInt32(),
-                    FileCount = reader.ReadInt32(),
-                    DatabaseId = reader.ReadUInt32(),
-                    FolderPath = Encoding.ASCII.GetString(reader.ReadBytes(8)).TrimEnd('\0')
+                    KTGLHeader = new KTGLHeader
+                    {
+                        Magic = headerMagic,
+                        Version = version,
+                        HeaderSize = headerSize
+                    },
+
+                    SystemId = (KoeiPlatform)systemId,
+                    FileCount = fileCount,
+                    DatabaseId = databaseId,
+                    FolderPath = folderPath
                 };
+
+                fs.Position = _RDBHeader.KTGLHeader.HeaderSize;
 
                 for (int i = 0; i < _RDBHeader.FileCount; i++)
                 {
-                    // allign by 4 byte
-                    while (fs.Position % 4 != 0)
-                    {
-                        fs.ReadByte();
-                    }
+
 
                     long entryStartPos = fs.Position;
                     // Console.WriteLine($"RDBEntry start pos 0x{entryStartPos:X}");
                     var entry = new RDBEntry
                     {
                         EntryOffsetInRDB = entryStartPos,
-                        Magic = Encoding.ASCII.GetString(reader.ReadBytes(4)),
-                        Version = reader.ReadUInt32(),
-                        EntrySize = reader.ReadInt64(),
-                        DataSize = reader.ReadInt64(), // c_size
+                        KTGLHeader = new KTGLHeader
+                        {
+                            Magic = Encoding.ASCII.GetString(reader.ReadBytes(4)),
+                            Version = reader.ReadInt32(),
+                            HeaderSize = reader.ReadInt32()
+                        },
+                        SystemId = (KoeiPlatform)reader.ReadInt32(),
+                        LinkParamSize = reader.ReadInt64(),
                         FileSize = reader.ReadInt64(),
-                        EntryType = reader.ReadUInt32(),
+                        PropertySize = reader.ReadUInt32(),
                         FileKtid = reader.ReadUInt32(),
                         TypeInfoKtid = reader.ReadUInt32(),
-                        Flags = (RDBFlags)reader.ReadUInt32()
+                        Flags = new RDBResourceInfo { RawValue = reader.ReadUInt32() },
+                        ResourceId = reader.ReadInt32(),
+                        PropertiesCount = reader.ReadInt32(),
                     };
 
-                    int metadataSize = (int)entry.DataSize;
-                    
-                    int allParamsSize = (int)entry.EntrySize - metadataSize - RDB_ENTRY_HEADER_SIZE;
+                    entry.Properties = new KidsOdbColumn[entry.PropertiesCount];
 
-                    if (allParamsSize > 0)
+                    for (int c = 0; c < entry.PropertiesCount; c++)
                     {
-                        entry.UnkContent = reader.ReadBytes(allParamsSize);
+                        entry.Properties[c] = new KidsOdbColumn
+                        {
+                            Type = (OBJDBPropertyType)reader.ReadInt32(),
+                            RowCount = reader.ReadUInt32(),
+                            PropertyKTID = reader.ReadUInt32()
+                        };
                     }
 
+                    foreach (var col in entry.Properties)
+                    {
+                        for (int r = 0; r < col.RowCount; r++)
+                        {
+                            col.Values.Add(KidsObjDbParser.ReadValue(reader, col.Type));
+                        }
+                    }
+
+                    Console.WriteLine($"Curretn position: 0x{fs.Position:X}");
+                    entry.LocationOffsetInRDB = fs.Position;
+                    int metadataSize = (int)entry.LinkParamSize;
                     ParseLocation(reader, entry, metadataSize);
 
                     entries.Add(entry);
+
+
+                    // allign by 4 byte
+                    while (fs.Position % 4 != 0)
+                    {
+                        fs.ReadByte();
+                    }
                 }
             }
             return entries;
@@ -87,51 +127,57 @@ namespace RDBExplorer.Core.Formats
                 Console.WriteLine("skip parse location");
                 return;
             }
-            if (metadataSize == 0x11) // calculate 64 bit data offset
+
+            if (metadataSize < 5)
             {
-                entry.Location.NewFlags = (RDBFlagsNew)reader.ReadUInt16();
-
-                byte highByte = reader.ReadByte();
-                reader.ReadBytes(3); //skip
-                uint lowBytes = reader.ReadUInt32();
-
-                entry.Location.Offset = (ulong)highByte << 32 | lowBytes;
-                entry.Location.SizeInContainer = reader.ReadUInt32();
-                entry.Location.FDataId = reader.ReadUInt16();
-                reader.ReadByte();
+                reader.ReadBytes(metadataSize);
+                return;
             }
 
-            if (metadataSize == 0x0D) // calcualte 32 bit data offset
-            {
-                entry.Location.NewFlags = (RDBFlagsNew)reader.ReadUInt16();
+            byte firstByte = reader.ReadByte();
 
-                entry.Location.Offset = reader.ReadUInt32();
-                entry.Location.SizeInContainer = reader.ReadUInt32();
+            // Binary RDX address format (Feldspar RDBAddressInfo.TryParse)
+            if (firstByte == 0x01)
+            {
+                int addressSize = metadataSize - 5;
+                int addressBytes = addressSize >> 1;
+
+                entry.Location.IndexFlags = (RDXFlags)reader.ReadByte();
+                entry.Location.Offset = reader.ReadVariableUInt(addressBytes);
+                entry.Location.SizeInContainer = reader.ReadVariableUInt(addressBytes);
                 entry.Location.FDataId = reader.ReadUInt16();
-                reader.ReadByte(); // Padding
+                entry.Location.IndexUnknown = reader.ReadByte();
+                entry.Location.RDBResourceInfo = entry.Flags;
+
+                ResolveContainerPath(entry);
             }
-            // make location to container
-            ResolveContainerPath(entry);
+            else
+            {
+                // Text address format fallback (offset@length#bin&sub?path)
+                byte[] rest = reader.ReadBytes(metadataSize - 1);
+                byte[] full = new byte[metadataSize];
+                full[0] = firstByte;
+                Buffer.BlockCopy(rest, 0, full, 1, rest.Length);
+                entry.Location.ContainerPath = Encoding.UTF8.GetString(full).TrimEnd('\0');
+            }
         }
 
         private void ResolveContainerPath(RDBEntry entry)
         {
             string hexId = entry.FileKtid.ToString("X8").ToLower();
-            if (entry.Location.NewFlags == RDBFlagsNew.External)
+
+            if (entry.IsExternal)
             {
-                uint hash = entry.FileKtid;
-                string folderPrefix = (hash & 0xFF).ToString("X2").ToLower();
-                string relativePath = $"{_RDBHeader.FolderPath}{folderPrefix}/0x{hexId}.file";
-                entry.Location.ContainerPath = relativePath;
-               /* Console.WriteLine($"hexId {hexId} at {relativePath}");*/
+                string folderPrefix = (entry.FileKtid & 0xFF).ToString("X2").ToLower();
+                entry.Location.ContainerPath = $"{_RDBHeader.FolderPath}{folderPrefix}/0x{hexId}.file";
+                return;
             }
-            else
+
+            if (entry.Location.HasValidRdxIndex)
             {
-                int idxIndex = entry.Location.FDataId;
-                var rdxMatch = rdxEntries.FirstOrDefault(x => x.Index == idxIndex);
+                var rdxMatch = rdxEntries.FirstOrDefault(x => x.Index == entry.Location.FDataId);
                 string containerHash = rdxMatch.FileId.ToString("X8").ToLower();
-                string containerName = $"0x{containerHash}.fdata";
-                entry.Location.ContainerPath = containerName;
+                entry.Location.ContainerPath = $"0x{containerHash}.fdata";
             }
         }
     }

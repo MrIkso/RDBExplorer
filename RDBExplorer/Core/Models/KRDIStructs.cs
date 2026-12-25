@@ -22,12 +22,12 @@ namespace RDBExplorer.Core.Models
         public long AllBlockSize;
         public long CompressedSize;
         public long UncompressedSize;
-        public int ParamDataSize;
+        public int PropertySize;
         public int HashName;
         public int HashType;
-        public RDBFlags Flags;
+        public RDBResourceInfo Flags;
         public uint ResourceId;
-        public int ParamCount;
+        public int PropertiesCount;
 
     }
 }

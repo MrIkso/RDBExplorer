@@ -112,7 +112,7 @@ namespace RDBExplorer.Core.Formats.ObjectDatabaseFile
 
         }
 
-        private object ReadValue(BinaryReader br, OBJDBPropertyType type)
+        public static object ReadValue(BinaryReader br, OBJDBPropertyType type)
         {
             return type switch
             {
@@ -125,11 +125,82 @@ namespace RDBExplorer.Core.Formats.ObjectDatabaseFile
                 OBJDBPropertyType.Int64 => br.ReadInt64(),
                 OBJDBPropertyType.UInt64 => br.ReadUInt64(),
                 OBJDBPropertyType.Float32 => br.ReadSingle(),
-                OBJDBPropertyType.Vector2 => new Vector2(br.ReadSingle(), br.ReadSingle()),
-                OBJDBPropertyType.Vector3 => new Vector3(br.ReadSingle(), br.ReadSingle(), br.ReadSingle()),
-                OBJDBPropertyType.Vector4 => new Vector4(br.ReadSingle(), br.ReadSingle(), br.ReadSingle(), br.ReadSingle()),
+                OBJDBPropertyType.Float64 => br.ReadDouble(),
+                OBJDBPropertyType.Matrix4F => new Matrix4x4(
+                    br.ReadSingle(), br.ReadSingle(), br.ReadSingle(), br.ReadSingle(),
+                    br.ReadSingle(), br.ReadSingle(), br.ReadSingle(), br.ReadSingle(),
+                    br.ReadSingle(), br.ReadSingle(), br.ReadSingle(), br.ReadSingle(),
+                    br.ReadSingle(), br.ReadSingle(), br.ReadSingle(), br.ReadSingle()
+                ),
+                OBJDBPropertyType.Vector2F => new Vector2(br.ReadSingle(), br.ReadSingle()),
+                OBJDBPropertyType.Vector3F => new Vector3(br.ReadSingle(), br.ReadSingle(), br.ReadSingle()),
+                OBJDBPropertyType.Vector4F => new Vector4(br.ReadSingle(), br.ReadSingle(), br.ReadSingle(), br.ReadSingle()),
                 _ => throw new Exception($"Unsupported ODB property type: {type}")
             };
+        }
+
+        public static void WriteValue(BinaryWriter bw, OBJDBPropertyType type, object value)
+        {
+            switch (type)
+            {
+                case OBJDBPropertyType.Bool:
+                    bw.Write((byte)((bool)value ? 1 : 0));
+                    break;
+                case OBJDBPropertyType.Byte:
+                    bw.Write((byte)value);
+                    break;
+                case OBJDBPropertyType.Int16:
+                    bw.Write((short)value);
+                    break;
+                case OBJDBPropertyType.UInt16:
+                    bw.Write((ushort)value);
+                    break;
+                case OBJDBPropertyType.Int32:
+                    bw.Write((int)value);
+                    break;
+                case OBJDBPropertyType.UInt32:
+                    bw.Write((uint)value);
+                    break;
+                case OBJDBPropertyType.Int64:
+                    bw.Write((long)value);
+                    break;
+                case OBJDBPropertyType.UInt64:
+                    bw.Write((ulong)value);
+                    break;
+                case OBJDBPropertyType.Float32:
+                    bw.Write((float)value);
+                    break;
+                case OBJDBPropertyType.Float64:
+                    bw.Write((double)value);
+                    break;
+                case OBJDBPropertyType.Matrix4F:
+                    var m = (Matrix4x4)value;
+                    bw.Write(m.M11); bw.Write(m.M12); bw.Write(m.M13); bw.Write(m.M14);
+                    bw.Write(m.M21); bw.Write(m.M22); bw.Write(m.M23); bw.Write(m.M24);
+                    bw.Write(m.M31); bw.Write(m.M32); bw.Write(m.M33); bw.Write(m.M34);
+                    bw.Write(m.M41); bw.Write(m.M42); bw.Write(m.M43); bw.Write(m.M44);
+                    break;
+                case OBJDBPropertyType.Vector2F:
+                    var v2 = (Vector2)value;
+                    bw.Write(v2.X);
+                    bw.Write(v2.Y);
+                    break;
+                case OBJDBPropertyType.Vector3F:
+                    var v3 = (Vector3)value;
+                    bw.Write(v3.X);
+                    bw.Write(v3.Y);
+                    bw.Write(v3.Z);
+                    break;
+                case OBJDBPropertyType.Vector4F:
+                    var v4 = (Vector4)value;
+                    bw.Write(v4.X);
+                    bw.Write(v4.Y);
+                    bw.Write(v4.Z);
+                    bw.Write(v4.W);
+                    break;
+                default:
+                    throw new Exception($"Unsupported ODB property type: {type}");
+            }
         }
 
     }

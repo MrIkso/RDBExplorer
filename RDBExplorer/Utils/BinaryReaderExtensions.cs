@@ -129,5 +129,27 @@ namespace RDBExplorer.Utils
             long alignedPosition = AlignmentHelper.Align(currentPosition, size);
             br.BaseStream.Position = alignedPosition;
         }
+
+        public static ulong ReadVariableUInt(this BinaryReader reader, int byteCount)
+        {
+            return byteCount switch
+            {
+                1 => reader.ReadByte(),
+                2 => reader.ReadUInt16(),
+                4 => reader.ReadUInt32(),
+                8 => reader.ReadUInt64(),
+                _ => ReadBigEndianUInt(reader.ReadBytes(byteCount))
+            };
+        }
+
+        private static ulong ReadBigEndianUInt(byte[] data)
+        {
+            ulong result = 0;
+            for (int i = 0; i < data.Length; i++)
+            {
+                result |= (ulong)data[i] << ((data.Length - 1 - i) * 8);
+            }
+            return result;
+        }
     }
 }

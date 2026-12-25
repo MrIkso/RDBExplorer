@@ -23,5 +23,30 @@ namespace RDBExplorer.Utils
             writer.Write(new byte[count]); 
             
         }
+
+        public static void WriteVariableUInt(this BinaryWriter writer, ulong value, int byteCount)
+        {
+            switch (byteCount)
+            {
+                case 1:
+                    writer.Write((byte)value);
+                    break;
+                case 2:
+                    writer.Write((ushort)value);
+                    break;
+                case 4:
+                    writer.Write((uint)value);
+                    break;
+                case 8:
+                    writer.Write(value);
+                    break;
+                default:
+                    for (int i = byteCount - 1; i >= 0; i--)
+                    {
+                        writer.Write((byte)((value >> (i * 8)) & 0xFF));
+                    }
+                    break;
+            }
+        }
     }
 }

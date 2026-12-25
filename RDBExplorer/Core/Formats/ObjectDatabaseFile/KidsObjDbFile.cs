@@ -7,18 +7,21 @@ namespace RDBExplorer.Core.Formats.ObjectDatabaseFile
 {
     public enum OBJDBPropertyType : uint
     {
-        Bool = 0,
-        Byte = 1,
-        Int16 = 2,
-        UInt16 = 3,
-        Int32 = 4,
-        UInt32 = 5,
-        Int64 = 6,
-        UInt64 = 7,
-        Float32 = 8,
-        Vector4 = 10,
-        Vector2 = 12,
-        Vector3 = 13
+        Bool,
+        Byte,
+        Int16,
+        UInt16,
+        Int32,
+        UInt32,
+        Int64,
+        UInt64,
+        Float32,
+        Float64,
+        Vector4F,
+        Matrix4F,
+        Vector2F,
+        Vector3F,
+        None,
     }
 
     public class KidsObjDbHeader

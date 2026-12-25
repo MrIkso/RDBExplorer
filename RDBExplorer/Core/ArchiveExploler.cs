@@ -9,7 +9,6 @@ namespace RDBExplorer.Core
 {
     public class ArchiveExploler
     {
-        private const int CHUNK_SIZE_DECOMPRESSED = 0x4000; // 16 KB
 
         public struct WorkerStatus
         {
@@ -57,75 +56,10 @@ namespace RDBExplorer.Core
             using (var fsInput = new FileStream(countainerPath, FileMode.Open, FileAccess.Read))
             using (var reader = new BinaryReader(fsInput))
             {
-                long fileOffsetInContainer = 0L;
-                if (entry.Location.NewFlags == RDBFlagsNew.Internal)
-                {
-                    fileOffsetInContainer = (long)entry.Location.Offset;
-                }
-
-                fsInput.Position = fileOffsetInContainer;
+                fsInput.Position = entry.IsExternal ? 0L : (long)entry.Location.Offset;
 
                 KRDIEntry kRDIEntry = ReadKRDIContainer(reader);
-
-                // goto data offset
-                //fsInput.Position = fileOffsetInContainer + (long)(alllBlockSize - compressedSize);
-                RDBFlags flags = kRDIEntry.Header.Flags;
-
-                uint rawFlags = (uint)kRDIEntry.Header.Flags;
-
-                uint compressionType = (rawFlags >> 20) & 0x3F;
-
-                bool isZlib = (compressionType == (uint)RDBFlags.CompressionZlib);
-                bool isZlibExtended = (compressionType == (uint)RDBFlags.CompressionExtended);
-                bool isEncrypted = (compressionType == (uint)RDBFlags.CompressionEncrypted);
-
-                long uncompressedSize = kRDIEntry.Header.UncompressedSize;
-                if (isZlib || isZlibExtended)
-                {
-                    // decompress logic
-                    byte[] outputBuffer = new byte[uncompressedSize];
-                    long currentExtractedSize = 0;
-
-                    while (currentExtractedSize < uncompressedSize)
-                    {
-                        uint zSize;
-                        if (isZlibExtended)
-                        {
-                            // custom 10 bytes header
-                            zSize = reader.ReadUInt16();
-                            fsInput.Seek(8, SeekOrigin.Current);
-                        }
-                        else
-                        {
-                            zSize = reader.ReadUInt32();
-                        }
-
-                        if (zSize == 0 || zSize == 0xFFFFFFFF)
-                            break;
-
-                        byte[] compressedChunk = reader.ReadBytes((int)zSize);
-
-                        int remaining = (int)(uncompressedSize - currentExtractedSize);
-                        int expectedSize = Math.Min(remaining, CHUNK_SIZE_DECOMPRESSED);
-
-                        byte[] decompressedChunk = CompressUtils.DecompressZlibChunk(compressedChunk, expectedSize);
-                        Buffer.BlockCopy(decompressedChunk, 0, outputBuffer, (int)currentExtractedSize, decompressedChunk.Length);
-                        currentExtractedSize += decompressedChunk.Length;
-                    }
-                    return outputBuffer;
-                }
-                // idk what it, maybe encrypted or just raw data, try read as uncompressed size
-                else if (isEncrypted)
-                {
-                    Console.WriteLine($"File: {entry.Name} is might be encrypted");
-                    return reader.ReadBytes((int)kRDIEntry.Header.UncompressedSize);
-                }
-
-                // extract data is raw might be uncompressed
-                else
-                {
-                    return reader.ReadBytes((int)uncompressedSize);
-                }
+                return CompressUtils.DecompressRdbResource(reader, kRDIEntry.Header.Flags.StorageType, kRDIEntry.Header.UncompressedSize);
             }
         }
 
@@ -145,29 +79,36 @@ namespace RDBExplorer.Core
             kRDIHeader.AllBlockSize = reader.ReadInt64();
             kRDIHeader.CompressedSize = reader.ReadInt64();
             kRDIHeader.UncompressedSize = reader.ReadInt64();
-            kRDIHeader.ParamDataSize = reader.ReadInt32();
+            kRDIHeader.PropertySize = reader.ReadInt32();
             kRDIHeader.HashName = reader.ReadInt32();
             kRDIHeader.HashType = reader.ReadInt32();
-            kRDIHeader.Flags = (RDBFlags)reader.ReadUInt32();
+            kRDIHeader.Flags = new RDBResourceInfo { RawValue = reader.ReadUInt32() };
             kRDIHeader.ResourceId = reader.ReadUInt32();
-            kRDIHeader.ParamCount = reader.ReadInt32();
+            kRDIHeader.PropertiesCount = reader.ReadInt32();
 
             kRDIEntry.Header = kRDIHeader;
 
-            if (kRDIHeader.ParamCount > 0)
+            if (kRDIHeader.PropertiesCount > 0)
             {
-                List<KRDIParam> krdiParams = new List<KRDIParam>();
-                for (int i = 0; i < kRDIHeader.ParamCount; i++)
+                kRDIEntry.Properties = new KidsOdbColumn[kRDIHeader.PropertiesCount];
+
+                for (int c = 0; c < kRDIHeader.PropertiesCount; c++)
                 {
-                    var param = new KRDIParam();
-                    param.Type = reader.ReadInt32();
-                    param.Unk = reader.ReadUInt32();
-                    param.HashName = reader.ReadInt32();
-                    krdiParams.Add(param);
+                    kRDIEntry.Properties[c] = new KidsOdbColumn
+                    {
+                        Type = (OBJDBPropertyType)reader.ReadInt32(),
+                        RowCount = reader.ReadUInt32(),
+                        PropertyKTID = reader.ReadUInt32()
+                    };
                 }
 
-                kRDIEntry.KRDIParams = krdiParams;
-                kRDIEntry.ParamData = reader.ReadBytes(kRDIHeader.ParamDataSize);
+                foreach (var col in kRDIEntry.Properties)
+                {
+                    for (int r = 0; r < col.RowCount; r++)
+                    {
+                        col.Values.Add(KidsObjDbParser.ReadValue(reader, col.Type));
+                    }
+                }
             }
             return kRDIEntry;
         }
@@ -267,33 +208,53 @@ namespace RDBExplorer.Core
             using (var ms = new MemoryStream())
             using (var writer = new BinaryWriter(ms))
             {
-                uint rawFlags = (uint)original.Header.Flags;
-                uint noCompressionFlags = rawFlags & ~(0x3Fu << 20);
+                RDBResourceInfo updatedFlags = original.Header.Flags;
+                updatedFlags.StorageType = RDBStorageFlags.CompressionNone;
 
-                int paramsSize = (original.KRDIParams?.Count ?? 0) * 12;
-                long totalBlockSize = 56 + paramsSize + original.Header.ParamDataSize + modData.Length;
+                int propertiesCount = original.Properties?.Length ?? 0;
+                byte[] propertyValuesData = Array.Empty<byte>();
+
+                if (propertiesCount > 0 && original.Properties != null)
+                {
+                    using (var valuesMs = new MemoryStream())
+                    using (var valuesWriter = new BinaryWriter(valuesMs))
+                    {
+                        foreach (var col in original.Properties)
+                        {
+                            for (int r = 0; r < col.RowCount; r++)
+                            {
+                                KidsObjDbParser.WriteValue(valuesWriter, col.Type, col.Values[r]);
+                            }
+                        }
+                        propertyValuesData = valuesMs.ToArray();
+                    }
+                }
+
+                int paramsSize = propertiesCount * 12;
+                int propertySize = propertyValuesData.Length;
+                long totalBlockSize = 56 + paramsSize + propertySize + modData.Length;
 
                 writer.Write(Encoding.ASCII.GetBytes("IDRK"));
                 writer.Write(Encoding.ASCII.GetBytes(original.Header.Version));
                 writer.Write(totalBlockSize);
                 writer.Write((long)modData.Length);
                 writer.Write((long)modData.Length);
-                writer.Write(original.Header.ParamDataSize);
+                writer.Write(propertySize);
                 writer.Write(original.Header.HashName);
                 writer.Write(original.Header.HashType);
-                writer.Write(noCompressionFlags);
+                writer.Write(updatedFlags.RawValue);
                 writer.Write(original.Header.ResourceId);
-                writer.Write(original.Header.ParamCount);
+                writer.Write(propertiesCount);
 
-                if (original.Header.ParamCount > 0 && original.KRDIParams != null)
+                if (propertiesCount > 0 && original.Properties != null)
                 {
-                    foreach (var p in original.KRDIParams)
+                    foreach (var col in original.Properties)
                     {
-                        writer.Write(p.Type);
-                        writer.Write(p.Unk);
-                        writer.Write(p.HashName);
+                        writer.Write((int)col.Type);
+                        writer.Write(col.RowCount);
+                        writer.Write(col.PropertyKTID);
                     }
-                    writer.Write(original.ParamData);
+                    writer.Write(propertyValuesData);
                 }
 
                 writer.Write(modData);
@@ -307,32 +268,52 @@ namespace RDBExplorer.Core
             using (var fsRdb = new FileStream(rdbPath, FileMode.Open, FileAccess.ReadWrite))
             using (var writer = new BinaryWriter(fsRdb))
             {
-                // goto file entry position
+                // goto file entry position (12 KTGLHeader + 4 SystemId + 8 LinkParamSize = 24)
                 long fileSizePos = entry.EntryOffsetInRDB + 24;
                 fsRdb.Position = fileSizePos;
                 writer.Write((long)entry.FileSize);
 
-                // goto medata location
-                int metadataOffset = 48 + (entry.UnkContent?.Length ?? 0);
-                fsRdb.Position = entry.EntryOffsetInRDB + metadataOffset;
+               
 
-                // write new flags
-                writer.Write((ushort)entry.Location.NewFlags);
-
-                if (entry.DataSize == 0x11) // 64-bit offset format
+                // goto metadata location (56-byte fixed header + column headers + column values)
+                long metadataPos = entry.LocationOffsetInRDB;
+              /*  if (metadataPos <= 0)
                 {
-                    byte high = (byte)((entry.Location.Offset >> 32) & 0xFF);
-                    uint low = (uint)(entry.Location.Offset & 0xFFFFFFFF);
+                    int propsValuesSize = 0;
+                    if (entry.PropertiesCount > 0 && entry.Properties != null)
+                    {
+                        using (var valuesMs = new MemoryStream())
+                        using (var valuesWriter = new BinaryWriter(valuesMs))
+                        {
+                            foreach (var col in entry.Properties)
+                            {
+                                for (int r = 0; r < col.RowCount; r++)
+                                {
+                                    KidsObjDbParser.WriteValue(valuesWriter, col.Type, col.Values[r]);
+                                }
+                            }
+                            propsValuesSize = (int)valuesMs.Length;
+                        }
+                    }
 
-                    writer.Write(high);
-                    fsRdb.Seek(3, SeekOrigin.Current);
-                    writer.Write(low);
+                    metadataPos = entry.EntryOffsetInRDB + 56 + (entry.PropertiesCount * 12) + propsValuesSize;
                 }
-                else // 0x0D - 32-bit offset format
+*/
+                fsRdb.Position = metadataPos;
+
+                int metadataSize = (int)entry.LinkParamSize;
+                if (metadataSize >= 5)
                 {
-                    writer.Write((uint)entry.Location.Offset);
+                    int addressSize = metadataSize - 5;
+                    int addressBytes = addressSize >> 1;
+
+                    writer.Write((byte)0x01);
+                    writer.Write((byte)entry.Location.IndexFlags);
+                    writer.WriteVariableUInt(entry.Location.Offset, addressBytes);
+                    writer.WriteVariableUInt(entry.Location.SizeInContainer, addressBytes);
+                    writer.Write((ushort)entry.Location.FDataId);
+                    writer.Write(entry.Location.IndexUnknown);
                 }
-                writer.Write((uint)entry.Location.SizeInContainer);
             }
         }
 
