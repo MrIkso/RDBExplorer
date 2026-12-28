@@ -88,8 +88,8 @@ namespace RDBExplorer.Core.Formats
                     {
                         entry.Properties[c] = new KidsOdbColumn
                         {
-                            Type = (OBJDBPropertyType)reader.ReadInt32(),
-                            RowCount = reader.ReadUInt32(),
+                            Type = (OBJDBPropertyType)(reader.ReadInt32() & 0x0F),
+                            RowCount = reader.ReadUInt32() & 0xFFFFFFu,
                             PropertyKTID = reader.ReadUInt32()
                         };
                     }
@@ -147,8 +147,7 @@ namespace RDBExplorer.Core.Formats
                 entry.Location.SizeInContainer = reader.ReadVariableUInt(addressBytes);
                 entry.Location.FDataId = reader.ReadUInt16();
                 entry.Location.IndexUnknown = reader.ReadByte();
-                entry.Location.RDBResourceInfo = entry.Flags;
-
+           
                 ResolveContainerPath(entry);
             }
             else
@@ -164,6 +163,16 @@ namespace RDBExplorer.Core.Formats
 
         private void ResolveContainerPath(RDBEntry entry)
         {
+            // G1S - shader file type
+           /* if (entry.TypeInfoKtid == 0x7BCD279F)
+            {
+                if (ShaderPathResolver.TryFormatShaderPath(_RDBHeader, entry, out var shaderPath))
+                {
+                    entry.Location.ContainerPath = shaderPath;
+                    return;
+                }
+            }*/
+
             string hexId = entry.FileKtid.ToString("X8").ToLower();
 
             if (entry.IsExternal)

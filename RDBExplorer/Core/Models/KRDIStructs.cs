@@ -6,14 +6,6 @@ using System.Threading.Tasks;
 
 namespace RDBExplorer.Core.Models
 {
-    // 12 bytes size
-    public struct KRDIParam
-    {
-        public int Type;
-        public uint Unk;
-        public int HashName;
-    }
-
     // 56 bytes size
     public struct KRDIHeader
     {
@@ -23,8 +15,8 @@ namespace RDBExplorer.Core.Models
         public long CompressedSize;
         public long UncompressedSize;
         public int PropertySize;
-        public int HashName;
-        public int HashType;
+        public uint HashName;
+        public uint HashType;
         public RDBResourceInfo Flags;
         public uint ResourceId;
         public int PropertiesCount;

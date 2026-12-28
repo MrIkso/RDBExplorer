@@ -63,19 +63,18 @@ namespace RDBExplorer.Core.Models
         public RDBLocationType Location
         {
             readonly get => (RDBLocationType)((_value >> 16) & 0x0F);
-            set => _value = (_value & ~0x000F0000u) | (((uint)value & 0x0F) << 16);
+            set => _value = (_value & ~0x000F0000u) | (((uint)value & 0x0F) << 16);    
         }
 
         public RDBStorageFlags StorageType
         {
-            readonly get => (RDBStorageFlags)((_value >> 20) & 0x0F);
-            set => _value = (_value & ~0x00F00000u) | (((uint)value & 0x0F) << 20);
+            get => (RDBStorageFlags)((_value >> 20) & 0x3F);   // 6 bits
+            set => _value = (_value & ~0x03F00000u) | (((uint)value & 0x3F) << 20);
         }
 
-        public byte Unknown2
+        public byte StreamIndex
         {
-            readonly get => (byte)((_value >> 24) & 0x0F);
-            set => _value = (_value & ~0x0F000000u) | (((uint)value & 0x0F) << 24);
+            get => (byte)((_value >> 26) & 0x03);
         }
 
         public byte Unknown3
@@ -84,7 +83,7 @@ namespace RDBExplorer.Core.Models
             set => _value = (_value & ~0x30000000u) | (((uint)value & 0x03) << 28);
         }
 
-        public byte Unknown4
+        public byte Flags
         {
             readonly get => (byte)((_value >> 30) & 0x03);
             set => _value = (_value & ~0xC0000000u) | (((uint)value & 0x03) << 30);
@@ -93,24 +92,12 @@ namespace RDBExplorer.Core.Models
         public readonly bool IsVirtual => _value == uint.MaxValue;
 
         public static RDBResourceInfo Virtual => new() { RawValue = uint.MaxValue };
-
-        public override readonly string ToString() =>
-            $"0x{_value:X8} [Unknown1=0x{Unknown1:X4}, Location={Location}, StorageType={StorageType}, Unknown2=0x{Unknown2:X}, Unknown3=0x{Unknown3:X}, Unknown4=0x{Unknown4:X}]";
-    }
-
-    [Flags]
-    public enum RDBLinkFlags : byte
-    {
-        Virtual,
-        External,
-        Internal,
     }
 
     public class EntryLocation
     {
         public RDXFlags IndexFlags { get; set; }
         public byte IndexUnknown { get; set; }
-        public RDBResourceInfo RDBResourceInfo { get; set; }
         public string ContainerPath { get; set; }
         public ulong Offset { get; set; }
         public ulong SizeInContainer { get; set; }
