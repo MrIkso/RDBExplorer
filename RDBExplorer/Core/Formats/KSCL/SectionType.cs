@@ -11,7 +11,7 @@ namespace RDBExplorer.Core.Formats.KSCL
         Group = 0x02,
         ViewInfo = 0x03,
         TextureStageDict = 0x04,
-        Unknown5 = 0x05,
+        Canvas = 0x05,
         TextData = 0x06,
         Animation = 0x07,
         FCurve = 0x08,
