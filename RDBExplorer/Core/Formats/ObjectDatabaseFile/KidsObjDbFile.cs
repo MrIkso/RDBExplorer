@@ -56,6 +56,15 @@ namespace RDBExplorer.Core.Formats.ObjectDatabaseFile
             if (Values == null || Values.Count == 0) 
                 return "Empty";
 
+            if (PropertyName.Contains("NameArray") && Type == OBJDBPropertyType.Byte)
+            {
+                byte[] bytes = Values.Cast<byte>().ToArray();
+                if (bytes.Length > 0)
+                {
+                    string raw = Encoding.UTF8.GetString(bytes).TrimEnd('\0');
+                    return raw.Replace("\0", ", ");
+                }
+            }
             if (Type == OBJDBPropertyType.Byte)
             {
                 byte[] bytes = Values.Cast<byte>().ToArray();
