@@ -1,4 +1,6 @@
-﻿using RDBExplorer.Core;
+﻿using CsvHelper;
+using CsvHelper.Configuration;
+using RDBExplorer.Core;
 using RDBExplorer.Core.Formats.LangFile;
 using RDBExplorer.Core.Formats.LayeredFile;
 using RDBExplorer.Core.Formats.ObjectDatabaseFile;
@@ -8,6 +10,7 @@ using RDBExplorer.Models;
 using RDBExplorer.Services;
 using RDBExplorer.Utils;
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.Text;
 using static RDBExplorer.Utils.ListViewExtentions;
 
@@ -476,7 +479,7 @@ namespace RDBExplorer.Forms
             if (_archiveExploler?.RDBEntries == null)
                 return;
 
-            NameGrabber nameGrabber = new NameGrabber();
+            NameGrabber nameGrabber = new NameGrabber(_archiveExploler.RDBEntries.Select(entry => entry.FileKtid));
             int total = _archiveExploler.RDBEntries.Count;
             int current = 0;
             int grabbedCount = 0;
@@ -488,31 +491,31 @@ namespace RDBExplorer.Forms
                 foreach (var entry in _archiveExploler.RDBEntries)
                 {
                     current++;
-
+                    KTFileType fileType = (KTFileType)entry.TypeInfoKtid;
                     if (isGrabMagic)
                     {
                         byte[]? data = _archiveExploler.GetEntryData(entry);
 
                         if (data != null)
                         {
-                            nameGrabber.Load(data, entry.FileKtid, true);
+                            nameGrabber.Load(data, entry.FileKtid, fileType, true);
                             grabbedCount++;
                         }
                     }
                     else
                     {
-                        KTFileType fileType = (KTFileType)entry.TypeInfoKtid;
 
                         bool isRelevant = fileType is KTFileType.G1COXFile
                                                   or KTFileType.G1MXFile
-                                                  or KTFileType.G1PFile;
+                                                  or KTFileType.G1PFile 
+                                                  or KTFileType.ObjectDatabaseFile;
                         if (isRelevant)
                         {
                             byte[]? data = _archiveExploler.GetEntryData(entry);
 
                             if (data != null)
                             {
-                                nameGrabber.Load(data, entry.FileKtid, false);
+                                nameGrabber.Load(data, entry.FileKtid, fileType, false);
                                 grabbedCount++;
                             }
                         }
@@ -636,14 +639,21 @@ namespace RDBExplorer.Forms
 
         private void SaveDictionary(Dictionary<uint, string> dictionary, string path)
         {
-            StringBuilder sb = new StringBuilder();
-            foreach (KeyValuePair<uint, string> kv in dictionary)
+            var config = new CsvConfiguration(CultureInfo.InvariantCulture)
             {
-                sb.Append($"0x{kv.Key:X8}, {kv.Value}");
-                sb.AppendLine();
-            }
+                HasHeaderRecord = false
+            };
 
-            File.WriteAllText(path, sb.ToString());
+            using (var writer = new StreamWriter(path, false, Encoding.UTF8))
+            using (var csv = new CsvWriter(writer, config))
+            {
+                foreach (KeyValuePair<uint, string> kv in dictionary)
+                {
+                    csv.WriteField($"0x{kv.Key:X8}");
+                    csv.WriteField(kv.Value);
+                    csv.NextRecord();
+                }
+            }
         }
 
         private async void grabNamesToolStripMenuItem_Click(object sender, EventArgs e)
@@ -1052,6 +1062,11 @@ namespace RDBExplorer.Forms
                 }
             }
 
+        }
+
+        private void hashCalculatorToolStripMenuItem_Click(object sender, EventArgs e)
+        {
+            new HashCalcForm().Show();
         }
     }
 }

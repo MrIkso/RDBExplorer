@@ -1,4 +1,6 @@
-﻿using System.Globalization;
+﻿using CsvHelper;
+using CsvHelper.Configuration;
+using System.Globalization;
 using System.Text;
 
 namespace RDBExplorer.Utils
@@ -26,22 +28,24 @@ namespace RDBExplorer.Utils
             _knownNames.Clear();
             var newNames = new Dictionary<uint, string>();
 
-            using (var reader = new StreamReader(path, Encoding.UTF8))
+            var config = new CsvConfiguration(CultureInfo.InvariantCulture)
             {
-                string line;
-                while ((line = reader.ReadLine()) != null)
+                HasHeaderRecord = false
+            };
+
+            using (var reader = new StreamReader(path, Encoding.UTF8))
+            using (var csv = new CsvReader(reader, config))
+            {
+                while (csv.Read())
                 {
-                    if (string.IsNullOrWhiteSpace(line))
+                    if (csv.Parser.Count < 2)
                         continue;
 
-                    int commaIndex = line.IndexOf(',');
-                    if (commaIndex == -1) 
-                        continue;
+                    string hexPart = (csv.GetField(0) ?? string.Empty).Trim();
+                    string namePart = (csv.GetField(1) ?? string.Empty).Trim();
 
-                    string hexPart = line.Substring(0, commaIndex).Trim();
-                    string namePart = line.Substring(commaIndex + 1).Trim();
-
-                    if (hexPart.StartsWith("0x")) hexPart = hexPart.Substring(2);
+                    if (hexPart.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+                        hexPart = hexPart.Substring(2);
 
                     if (uint.TryParse(hexPart, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out uint ktid))
                     {
@@ -57,11 +61,19 @@ namespace RDBExplorer.Utils
         {
             try
             {
+                var config = new CsvConfiguration(CultureInfo.InvariantCulture)
+                {
+                    HasHeaderRecord = false
+                };
+
                 using (var writer = new StreamWriter(path, false, Encoding.UTF8))
+                using (var csv = new CsvWriter(writer, config))
                 {
                     foreach (var kvp in _knownNames)
                     {
-                        writer.WriteLine($"0x{kvp.Key:X8},{kvp.Value}");
+                        csv.WriteField($"0x{kvp.Key:X8}");
+                        csv.WriteField(kvp.Value);
+                        csv.NextRecord();
                     }
                 }
             }

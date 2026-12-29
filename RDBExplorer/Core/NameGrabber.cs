@@ -1,23 +1,39 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Linq;
+﻿using RDBExplorer.Core.Formats.ObjectDatabaseFile;
+using RDBExplorer.Core.Models;
+using CsvHelper;
+using CsvHelper.Configuration;
+using RDBExplorer.Utils;
+using System.Globalization;
 using System.Text;
-using System.Threading.Tasks;
 
 namespace RDBExplorer.Core
 {
     internal class NameGrabber
     {
+        private readonly HashSet<uint> _archiveFileHashes;
+
         public Dictionary<uint, string> GrabbedNames = new Dictionary<uint, string>();
 
-        public void Load(byte[] data, uint hashName, bool isGrabMagic)
+        public NameGrabber(IEnumerable<uint> archiveFileHashes)
+        {
+            _archiveFileHashes = archiveFileHashes.ToHashSet();
+        }
+
+        public void Load(byte[] data, uint hashName, KTFileType fileType, bool isGrabMagic)
         {
             if (data == null || data.Length < 16)
                 return;
 
-            using (var ms = new MemoryStream(data))
+            if (fileType == KTFileType.ObjectDatabaseFile && !isGrabMagic)
             {
-                Load(ms, hashName, isGrabMagic);
+                ParseDatabase(data);
+            }
+            else
+            {
+                using (var ms = new MemoryStream(data))
+                {
+                    Load(ms, hashName, isGrabMagic);
+                }
             }
         }
 
@@ -26,6 +42,70 @@ namespace RDBExplorer.Core
             using (var br = new BinaryReader(stream, Encoding.ASCII, leaveOpen: true))
             {
                 Read(br, hashName, isGrabMagic);
+            }
+        }
+
+        private void ParseDatabase(byte[] databaseData)
+        {
+            KidsObjDbParser objDbParser = new KidsObjDbParser();
+            objDbParser.Load(databaseData);
+
+            KidsOdbObjectFile objectFile = objDbParser.KidsOdbObjectFile;
+
+            foreach (var obj in objectFile.Objects)
+            {
+                foreach (var col in obj.Columns)
+                {
+                    if (string.IsNullOrEmpty(col.PropertyName) || !col.PropertyName.Contains("NameArray"))
+                        continue;
+
+                    if (col.Type == OBJDBPropertyType.Byte)
+                    {
+                        byte[] bytes = col.Values.Cast<byte>().ToArray();
+                        if (bytes.Length > 0)
+                        {
+                            string raw = Encoding.UTF8.GetString(bytes).TrimEnd('\0');
+                            string[] splitStrings = raw.Replace("\0", ",").Split(",");
+                            for (int i = 0; i < splitStrings.Length; i++)
+                            {
+                                string name = splitStrings[i];
+                                // Generate the hash by proprety type
+
+                                // it screen layout bindings
+                                if (col.PropertyName == "ScreenLayoutNameArray")
+                                {
+                                    string[] binds_ext = new string[] { ".g1t", ".texinfo", ".kscl" }; 
+                                    for (int j = 0; j < binds_ext.Length; j++)
+                                    {
+                                        string newName = name + binds_ext[j];
+                                        AddIfPresentInArchive(newName);
+                                    }
+                                    
+                                }
+                                // it model bindgs
+                                else if (col.PropertyName == "CharacterNameArray")
+                                {
+                                    string[] binds_ext = new string[] { ".g1m", ".mtl", ".ktid", ".grp", ".oid", ".swg", ".rigbin", ".oidex", ".g1a", ".g1e", ".g1s"};
+                                    for (int j = 0; j < binds_ext.Length; j++)
+                                    {
+                                        string newName = name + binds_ext[j];
+                                        AddIfPresentInArchive(newName);
+                                    }
+                                }
+                             
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        private void AddIfPresentInArchive(string fileName)
+        {
+            uint hash = KTGLHasher.HashFile(fileName);
+            if (_archiveFileHashes.Contains(hash))
+            {
+                GrabbedNames.TryAdd(hash, fileName);
             }
         }
 
@@ -65,15 +145,25 @@ namespace RDBExplorer.Core
 
         public void SaveToFile(string path)
         {
-            StringBuilder sb = new StringBuilder();
-            sb.AppendLine("Hash,InternalName");
-
-            foreach (var kvp in GrabbedNames)
+            var config = new CsvConfiguration(CultureInfo.InvariantCulture)
             {
-                sb.AppendLine($"0x{kvp.Key:X8},\"{kvp.Value}\"");
-            }
+                ShouldQuote = _ => true
+            };
 
-            File.WriteAllText(path, sb.ToString(), Encoding.UTF8);
+            using (var writer = new StreamWriter(path, false, Encoding.UTF8))
+            using (var csv = new CsvWriter(writer, config))
+            {
+                csv.WriteField("Hash");
+                csv.WriteField("InternalName");
+                csv.NextRecord();
+
+                foreach (var kvp in GrabbedNames)
+                {
+                    csv.WriteField($"0x{kvp.Key:X8}");
+                    csv.WriteField(kvp.Value);
+                    csv.NextRecord();
+                }
+            }
         }
     }
 }

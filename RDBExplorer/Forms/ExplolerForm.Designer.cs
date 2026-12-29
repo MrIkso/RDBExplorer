@@ -48,6 +48,7 @@
             settingsToolStripMenuItem = new ToolStripMenuItem();
             exportWitchNameToolStripMenuItem = new ToolStripMenuItem();
             useNewLanguageFileParserToolStripMenuItem = new ToolStripMenuItem();
+            preferencesToolStripMenuItem = new ToolStripMenuItem();
             aboutToolStripMenuItem = new ToolStripMenuItem();
             infoToolStripMenuItem = new ToolStripMenuItem();
             tableLayoutPanel1 = new TableLayoutPanel();
@@ -56,7 +57,7 @@
             progressBarOperation = new ProgressBar();
             typeFilterComboBox = new RDBExplorer.Controls.CheckedComboBox.CheckedComboBox();
             filterBox = new TextBox();
-            preferencesToolStripMenuItem = new ToolStripMenuItem();
+            hashCalculatorToolStripMenuItem = new ToolStripMenuItem();
             menuStrip1.SuspendLayout();
             tableLayoutPanel1.SuspendLayout();
             SuspendLayout();
@@ -93,7 +94,7 @@
             // 
             // toolsToolStripMenuItem
             // 
-            toolsToolStripMenuItem.DropDownItems.AddRange(new ToolStripItem[] { extractAllToolStripMenuItem, grabNamesToolStripMenuItem, grabAllMagicHeadersToolStripMenuItem, upackBinArchiveToolStripMenuItem, packBinArchiveToolStripMenuItem, g1TTexureToolToolStripMenuItem, scriptViewerToolStripMenuItem, modelViewerToolStripMenuItem, generateModelDatabaseToolStripMenuItem });
+            toolsToolStripMenuItem.DropDownItems.AddRange(new ToolStripItem[] { extractAllToolStripMenuItem, grabNamesToolStripMenuItem, grabAllMagicHeadersToolStripMenuItem, upackBinArchiveToolStripMenuItem, packBinArchiveToolStripMenuItem, g1TTexureToolToolStripMenuItem, scriptViewerToolStripMenuItem, modelViewerToolStripMenuItem, generateModelDatabaseToolStripMenuItem, hashCalculatorToolStripMenuItem });
             toolsToolStripMenuItem.Name = "toolsToolStripMenuItem";
             toolsToolStripMenuItem.Size = new Size(58, 24);
             toolsToolStripMenuItem.Text = "Tools";
@@ -207,6 +208,13 @@
             useNewLanguageFileParserToolStripMenuItem.Text = "Use New Language File Parser";
             useNewLanguageFileParserToolStripMenuItem.Click += useNewLanguageFileParserToolStripMenuItem_Click;
             // 
+            // preferencesToolStripMenuItem
+            // 
+            preferencesToolStripMenuItem.Name = "preferencesToolStripMenuItem";
+            preferencesToolStripMenuItem.Size = new Size(289, 26);
+            preferencesToolStripMenuItem.Text = "Preferences";
+            preferencesToolStripMenuItem.Click += preferencesToolStripMenuItem_Click;
+            // 
             // aboutToolStripMenuItem
             // 
             aboutToolStripMenuItem.DropDownItems.AddRange(new ToolStripItem[] { infoToolStripMenuItem });
@@ -295,12 +303,12 @@
             filterBox.TabIndex = 7;
             filterBox.TextChanged += toolStripTextBox1_TextChanged;
             // 
-            // preferencesToolStripMenuItem
+            // hashCalculatorToolStripMenuItem
             // 
-            preferencesToolStripMenuItem.Name = "preferencesToolStripMenuItem";
-            preferencesToolStripMenuItem.Size = new Size(289, 26);
-            preferencesToolStripMenuItem.Text = "Preferences";
-            preferencesToolStripMenuItem.Click += preferencesToolStripMenuItem_Click;
+            hashCalculatorToolStripMenuItem.Name = "hashCalculatorToolStripMenuItem";
+            hashCalculatorToolStripMenuItem.Size = new Size(266, 26);
+            hashCalculatorToolStripMenuItem.Text = "Hash Calculator";
+            hashCalculatorToolStripMenuItem.Click += hashCalculatorToolStripMenuItem_Click;
             // 
             // ExplolerForm
             // 
@@ -354,5 +362,6 @@
         private ToolStripMenuItem useNewLanguageFileParserToolStripMenuItem;
         private ToolStripMenuItem generateModelDatabaseToolStripMenuItem;
         private ToolStripMenuItem preferencesToolStripMenuItem;
+        private ToolStripMenuItem hashCalculatorToolStripMenuItem;
     }
 }

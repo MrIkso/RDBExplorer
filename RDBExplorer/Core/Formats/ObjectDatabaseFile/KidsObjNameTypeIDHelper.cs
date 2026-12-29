@@ -1,4 +1,6 @@
-﻿using RDBExplorer.Core.Models;
+﻿using CsvHelper;
+using CsvHelper.Configuration;
+using RDBExplorer.Core.Models;
 using RDBExplorer.Utils;
 using System.Globalization;
 using YamlDotNet.Serialization;
@@ -41,24 +43,26 @@ namespace RDBExplorer.Core.Formats.ObjectDatabaseFile
                 return;
             var newProperties = new Dictionary<uint, string>();
 
-            using (var reader = new StreamReader(path))
+            var config = new CsvConfiguration(CultureInfo.InvariantCulture)
             {
-                string line;
-                while ((line = reader.ReadLine()) != null)
+                HasHeaderRecord = false
+            };
+
+            using (var reader = new StreamReader(path))
+            using (var csv = new CsvReader(reader, config))
+            {
+                while (csv.Read())
                 {
-                    if (string.IsNullOrWhiteSpace(line)) 
+                    if (csv.Parser.Count < 2)
                         continue;
 
-                    var parts = line.Split(',');
-                    if (parts.Length < 2)
-                        continue;
-
-                    string hexHash = parts[0].Trim();
-                    if (hexHash.StartsWith("0x")) hexHash = hexHash.Substring(2);
+                    string hexHash = (csv.GetField(0) ?? string.Empty).Trim();
+                    if (hexHash.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+                        hexHash = hexHash.Substring(2);
 
                     if (uint.TryParse(hexHash, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out uint ktid))
                     {
-                        newProperties[ktid] = parts[1].Trim();
+                        newProperties[ktid] = (csv.GetField(1) ?? string.Empty).Trim();
                     }
                 }
             }
