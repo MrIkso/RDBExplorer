@@ -70,12 +70,7 @@ namespace RDBExplorer.Forms
             {
                 this.Cursor = Cursors.WaitCursor;
 
-                var genericModel = await Task.Run(() =>
-                {
-                    G1MImporter g1MImporter = new G1MImporter();
-                    g1MImporter.Open(data);
-                    return g1MImporter.ToGenericModel();
-                });
+                var genericModel = await Task.Run(() => G1MImporter.Load(data));
 
              /*   if (modelId != null && TextureMapService.Instance.ModelToTextures.TryGetValue((uint)modelId, out uint[] textureHashes))
                 {

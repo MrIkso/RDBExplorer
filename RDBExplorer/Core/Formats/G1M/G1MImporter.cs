@@ -4,12 +4,23 @@ using OpenTK.Mathematics;
 
 namespace RDBExplorer.Core.Formats.G1M
 {
-    internal class G1MImporter
+    public class G1MImporter
     {
         private G1MData _data = new G1MData();
-        private Vector3[] _boneWorldPositions;
-        private Quaternion[] _boneWorldRotations;
+        private Vector3[] _boneWorldPositions = Array.Empty<Vector3>();
+        private Quaternion[] _boneWorldRotations = Array.Empty<Quaternion>();
         private List<Vector3[]> _nunoWorldPoints = new List<Vector3[]>();
+
+        public G1MData Data => _data;
+
+        public static GenericModel Load(string path) => Load(File.ReadAllBytes(path));
+
+        public static GenericModel Load(byte[] data)
+        {
+            var importer = new G1MImporter();
+            importer.Open(data);
+            return importer.ToGenericModel();
+        }
 
         private void Log(string msg)
         {
@@ -32,12 +43,27 @@ namespace RDBExplorer.Core.Formats.G1M
             using (var reader = new BinaryReader(new MemoryStream(data)))
                 _data.Parse(reader);
 
+            Log($"[Open] G1M version      : {_data.FileVersion}");
+            Log($"[Open] Sections         : {string.Join(", ", _data.Sections.Select(s => $"{s.Magic} v{s.Version}"))}");
             Log($"[Open] Skeleton bones   : {_data.Skeleton.Count}");
+            Log($"[Open] BindMatrices     : {_data.BindMatrices.Count}");
+            Log($"[Open] SocketGroups     : {_data.SocketGroups.Count}");
             Log($"[Open] VertexBuffers    : {_data.VertexBuffers.Count}");
             Log($"[Open] IndexBuffers     : {_data.IndexBuffers.Count}");
             Log($"[Open] Layouts          : {_data.Layouts.Count}");
+            Log($"[Open] BoneBindSets     : {_data.BoneBindSets.Count}");
             Log($"[Open] BonePalettes     : {_data.BonePalettes.Count}");
             Log($"[Open] Submeshes        : {_data.Submeshes.Count}");
+            Log($"[Open] MeshGroups       : {_data.MeshGroups.Count}");
+            Log($"[Open] Meshlets         : {_data.Meshlets.Count} (tris={_data.MeshletTriangles.Count}, lods={_data.MeshletLodOffsets.Count}, quantBounds={_data.QuantizationBounds.Count})");
+            Log($"[Open] NUNO entries     : {_data.NunoEntries.Count}");
+            Log($"[Open] NUNV types       : {_data.NunvEntriesByType.Count}");
+            Log($"[Open] NUNS types       : {_data.NunsEntriesByType.Count}");
+            Log($"[Open] COLL subsections : {_data.CollisionSubsections.Count}");
+            Log($"[Open] SOFT subsections : {_data.SoftSubsections.Count}");
+            Log($"[Open] HAIR subsections : {_data.HairSubsections.Count}");
+            foreach (var warn in _data.ParseWarnings)
+                Log($"[WARN] {warn}");
 
             for (int i = 0; i < _data.VertexBuffers.Count; i++)
                 Log($"  VB[{i}] stride={_data.VertexBuffers[i].Stride}  bytes={_data.VertexBuffers[i].Data.Length}  " +
@@ -69,12 +95,15 @@ namespace RDBExplorer.Core.Formats.G1M
             if (_data.Skeleton.Count > 0)
             {
                 model.Skeleton = new GenericSkeleton();
-                foreach (var b in _data.Skeleton)
+                for (int i = 0; i < _data.Skeleton.Count; i++)
                 {
+                    var b = _data.Skeleton[i];
+                    int parentIdx = (b.ParentIndex >= 0 && b.ParentIndex < _data.Skeleton.Count) ? b.ParentIndex : -1;
                     model.Skeleton.Bones.Add(new GenericBone
                     {
+                        ID = i,
                         Name = b.Name,
-                        ParentIndex = b.ParentIndex,
+                        ParentIndex = parentIdx,
                         Position = b.Position,
                         Rotation = b.Rotation,
                         Scale = b.Scale
@@ -86,7 +115,7 @@ namespace RDBExplorer.Core.Formats.G1M
             PrecomputeNunoBones();
             int meshesAdded = 0;
 
-            var submeshClothId = new Dictionary<int, int>();
+            var submeshClothId = new Dictionary<int, G1MClothType>();
             var submeshExternalId = new Dictionary<int, uint>();
 
             foreach (var matInternal in _data.Materials)
@@ -118,9 +147,33 @@ namespace RDBExplorer.Core.Formats.G1M
 
             foreach (var sm in _data.Submeshes)
             {
+                if (sm.IBRef < 0 || sm.IBRef >= _data.IndexBuffers.Count)
+                    continue;
+                if (sm.VBRef < 0 || sm.VBRef >= _data.Layouts.Count)
+                    continue;
+                if (sm.VertexCount == 0 || sm.IndexCount == 0)
+                    continue;
+
                 var ib = _data.IndexBuffers[sm.IBRef];
                 var layout = _data.Layouts[sm.VBRef];
-                var palette = (sm.BoneMapIndex < _data.BonePalettes.Count) ? _data.BonePalettes[sm.BoneMapIndex] : null;
+                var palette = (sm.BoneMapIndex >= 0 && sm.BoneMapIndex < _data.BonePalettes.Count)
+                    ? _data.BonePalettes[sm.BoneMapIndex]
+                    : null;
+                var bindSet = (sm.BoneMapIndex >= 0 && sm.BoneMapIndex < _data.BoneBindSets.Count)
+                    ? _data.BoneBindSets[sm.BoneMapIndex]
+                    : null;
+
+                // G1MG v0045+ meshlet / quantized geometry (submesh flag 0x4000)
+                if ((sm.Flags & 0x4000) != 0 && _data.HasMeshlets)
+                {
+                    var meshletMesh = BuildMeshletSubmesh(sm, ib, layout, bindSet, palette);
+                    if (meshletMesh.Vertices.Count > 0 && meshletMesh.Triangles.Count > 0)
+                    {
+                        model.Meshes.Add(meshletMesh);
+                        meshesAdded++;
+                    }
+                    continue;
+                }
 
                 var rawIndices = ib.GetIndices(sm.IBStart, sm.IndexCount);
                 var mesh = new GenericMesh
@@ -130,8 +183,8 @@ namespace RDBExplorer.Core.Formats.G1M
                     PrimitiveType = PrimitiveType.Triangles
                 };
 
-                uint restartIndex = (ib.Step == 4) ? 0xFFFFFFFF : 0xFFFF;
-                if (sm.PrimType == 4)
+                uint restartIndex = ib.RestartIndex;
+                if (sm.PrimType == G1MPrimitiveType.TriangleStrip)
                 {
                     int winding = 0;
                     for (int i = 0; i < rawIndices.Length - 2; i++)
@@ -163,45 +216,50 @@ namespace RDBExplorer.Core.Formats.G1M
                         winding++;
                     }
                 }
-                else
+                else if (sm.PrimType == G1MPrimitiveType.Quad)
                 {
-                    for (int i = 0; i < rawIndices.Length; i += 3)
+                    for (int i = 0; i + 3 < rawIndices.Length; i += 4)
                     {
-                        if (i + 2 >= rawIndices.Length)
-                            break;
+                        uint a = rawIndices[i], b = rawIndices[i + 1], c = rawIndices[i + 2], d = rawIndices[i + 3];
+                        if (a == restartIndex || b == restartIndex || c == restartIndex || d == restartIndex)
+                            continue;
+                        uint la = (a >= sm.VBStart) ? a - sm.VBStart : a;
+                        uint lb = (b >= sm.VBStart) ? b - sm.VBStart : b;
+                        uint lc = (c >= sm.VBStart) ? c - sm.VBStart : c;
+                        uint ld = (d >= sm.VBStart) ? d - sm.VBStart : d;
+                        mesh.Triangles.Add(la);
+                        mesh.Triangles.Add(lb);
+                        mesh.Triangles.Add(lc);
+                        mesh.Triangles.Add(la);
+                        mesh.Triangles.Add(lc);
+                        mesh.Triangles.Add(ld);
+                    }
+                }
+                else // Triangle list (3 or default)
+                {
+                    for (int i = 0; i + 2 < rawIndices.Length; i += 3)
+                    {
                         uint idx1 = rawIndices[i], idx2 = rawIndices[i + 1], idx3 = rawIndices[i + 2];
+                        if (idx1 == restartIndex || idx2 == restartIndex || idx3 == restartIndex)
+                            continue;
                         mesh.Triangles.Add((idx1 >= sm.VBStart) ? idx1 - sm.VBStart : idx1);
                         mesh.Triangles.Add((idx2 >= sm.VBStart) ? idx2 - sm.VBStart : idx2);
                         mesh.Triangles.Add((idx3 >= sm.VBStart) ? idx3 - sm.VBStart : idx3);
                     }
                 }
 
-                int clothId = submeshClothId.TryGetValue(sm.ID, out int cid) ? cid : 0;
-                Vector3[] cachedNunoWorldPts = null;
-                if (clothId == 1 && submeshExternalId.TryGetValue(sm.ID, out uint extId))
+                G1MClothType clothId = submeshClothId.TryGetValue(sm.ID, out var cid) ? cid : G1MClothType.None;
+                Vector3[]? cachedNunoWorldPts = null;
+                if (clothId == G1MClothType.Nuno1 && submeshExternalId.TryGetValue(sm.ID, out uint extId))
                 {
-                    int realNunoIndex = -1;
-                    if (extId >= 0 && extId < 10000)
+                    var clothEntry = _data.ResolveClothEntry(clothId, extId);
+                    if (clothEntry != null && clothEntry.ControlPoints.Count > 0)
                     {
-                        realNunoIndex = (int)extId;
-                    }
-                    else if (extId >= 10000 && extId < 20000)
-                    {
-                        realNunoIndex = (int)(extId % 10000);
-                    }
-                    else if (extId >= 20000 && extId < 30000)
-                    {
-                        realNunoIndex = (int)(extId % 20000);
-                    }
-
-                    if (realNunoIndex != -1 && realNunoIndex < _data.NunoEntries.Count)
-                    {
-                        cachedNunoWorldPts = GetNunoWorldPoints((uint)realNunoIndex);
-                        // Log($"[DEBUG] Submesh {sm.ID} matched NunoEntry {realNunoIndex} via ExternalID {extId}");
+                        cachedNunoWorldPts = GetClothWorldPoints(clothEntry);
                     }
                     else
                     {
-                        Log($"[WARN] Submesh {sm.ID} (Cloth 1) could not find NunoEntry for ExtID {extId}. NunoEntries Count: {_data.NunoEntries.Count}");
+                        Log($"[WARN] Submesh {sm.ID} (Cloth 1) could not find cloth entry for ExtID {extId}.");
                     }
                 }
 
@@ -214,7 +272,13 @@ namespace RDBExplorer.Core.Formats.G1M
 
                     foreach (var sem in layout.Semantics)
                     {
-                        var vb = _data.VertexBuffers[(int)layout.BufferIndices[sem.BufIdx]];
+                        if (sem.BufIdx >= layout.BufferIndices.Count)
+                            continue;
+                        int vbIndex = (int)layout.BufferIndices[sem.BufIdx];
+                        if (vbIndex < 0 || vbIndex >= _data.VertexBuffers.Count)
+                            continue;
+
+                        var vb = _data.VertexBuffers[vbIndex];
                         int offset = vGlobalIdx * vb.Stride + sem.Offset;
                         Vector4 val = vb.ReadVec4(offset, sem.Format);
                         vSem[$"{sem.Type}_{sem.Layer}"] = val;
@@ -222,7 +286,10 @@ namespace RDBExplorer.Core.Formats.G1M
                         switch (sem.Type)
                         {
                             case G1MSemanticType.POSITION:
-                                v.Pos = val.Xyz;
+                                if (sem.Format == EG1MGVADatatype.VADataType_UShort_x4 && sm.ID >= 0 && sm.ID < _data.QuantizationBounds.Count)
+                                    v.Pos = _data.QuantizationBounds[sm.ID].Dequantize(val.Xyz);
+                                else
+                                    v.Pos = val.Xyz;
                                 break;
                             case G1MSemanticType.NORMAL:
                                 v.Nrm = val.Xyz;
@@ -235,7 +302,7 @@ namespace RDBExplorer.Core.Formats.G1M
                                 v.Weights = val;
                                 break;
                             case G1MSemanticType.BLENDINDICES:
-                                v.Bones = Remap(val, palette);
+                                v.Bones = Remap(val, bindSet, palette);
                                 break;
                             case G1MSemanticType.TANGENT:
                                 v.Tan = val;
@@ -251,35 +318,35 @@ namespace RDBExplorer.Core.Formats.G1M
                     }
 
                     // nuno cloths
-                    if (clothId == 1 && cachedNunoWorldPts != null)
+                    if (clothId == G1MClothType.Nuno1 && cachedNunoWorldPts != null)
                     {
                         if (v.Bit.LengthSquared > 0.000001f)
                         {
-                            uint nunoIdx = submeshExternalId[sm.ID] % 10000;
-                            var worldPts = _nunoWorldPoints[(int)nunoIdx];
+                            var worldPts = cachedNunoWorldPts;
 
                             vSem.TryGetValue("BLENDINDICES_0", out var idx1);
                             vSem.TryGetValue("PSIZE_0", out var idx2);
                             vSem.TryGetValue("FOG_0", out var idx3);
                             vSem.TryGetValue("TEXCOORD_5", out var idx4);
 
-                            Vector4 cpWeights1 = vSem["POSITION_0"];
-                            Vector4 cpWeights2 = vSem["BINORMAL_0"];
-                            Vector4 comWeights1 = vSem["BLENDWEIGHT_0"];
+                            vSem.TryGetValue("POSITION_0", out var cpWeights1);
+                            vSem.TryGetValue("BINORMAL_0", out var cpWeights2);
+                            vSem.TryGetValue("BLENDWEIGHT_0", out var comWeights1);
                             vSem.TryGetValue("COLOR_1", out var comWeights2);
 
                             Vector3 GetPoint(Vector4 indices, Vector4 weights)
                             {
                                 Vector3 res = Vector3.Zero;
 
-                                if (weights.X != 0 && (int)indices.X < worldPts.Length)
-                                    res += worldPts[(int)indices.X] * weights.X;
-                                if (weights.Y != 0 && (int)indices.Y < worldPts.Length)
-                                    res += worldPts[(int)indices.Y] * weights.Y;
-                                if (weights.Z != 0 && (int)indices.Z < worldPts.Length)
-                                    res += worldPts[(int)indices.Z] * weights.Z;
-                                if (weights.W != 0 && (int)indices.W < worldPts.Length)
-                                    res += worldPts[(int)indices.W] * weights.W;
+                                int ix = (int)indices.X, iy = (int)indices.Y, iz = (int)indices.Z, iw = (int)indices.W;
+                                if (weights.X != 0 && ix >= 0 && ix < worldPts.Length)
+                                    res += worldPts[ix] * weights.X;
+                                if (weights.Y != 0 && iy >= 0 && iy < worldPts.Length)
+                                    res += worldPts[iy] * weights.Y;
+                                if (weights.Z != 0 && iz >= 0 && iz < worldPts.Length)
+                                    res += worldPts[iz] * weights.Z;
+                                if (weights.W != 0 && iw >= 0 && iw < worldPts.Length)
+                                    res += worldPts[iw] * weights.W;
                                 return res;
                             }
 
@@ -338,7 +405,7 @@ namespace RDBExplorer.Core.Formats.G1M
                             }
                         }
                     }
-                    else if (clothId == 2)
+                    else if (clothId == G1MClothType.Nuno2)
                     {
                         if (sm.BoneMapIndex >= 0 && sm.BoneMapIndex < _data.PhysicsPalettes.Count)
                         {
@@ -376,6 +443,123 @@ namespace RDBExplorer.Core.Formats.G1M
             return model;
         }
 
+        private GenericMesh BuildMeshletSubmesh(
+            G1MSubmeshInternal sm,
+            G1MIndexBufferInternal ib,
+            G1MLayoutInternal layout,
+            G1MBoneBindSet? bindSet,
+            List<uint>? palette)
+        {
+            var mesh = new GenericMesh
+            {
+                Name = $"Submesh_{sm.ID}",
+                MaterialName = $"Material_{sm.MaterialIndex}",
+                PrimitiveType = PrimitiveType.Triangles
+            };
+
+            int lod0Start = _data.MeshletLodOffsets.Count > 0 ? (int)_data.MeshletLodOffsets[0] : 0;
+            int lod0End = _data.MeshletLodOffsets.Count > 1 ? (int)_data.MeshletLodOffsets[1] : _data.Meshlets.Count;
+            lod0Start = Math.Clamp(lod0Start, 0, _data.Meshlets.Count);
+            lod0End = Math.Clamp(lod0End, lod0Start, _data.Meshlets.Count);
+
+            bool hasQuant = sm.ID >= 0 && sm.ID < _data.QuantizationBounds.Count;
+            G1MQuantizationBounds qBounds = hasQuant ? _data.QuantizationBounds[sm.ID] : default;
+
+            var globalToLocal = new Dictionary<uint, uint>();
+
+            uint GetOrAddVertex(uint globalVertIdx)
+            {
+                if (globalToLocal.TryGetValue(globalVertIdx, out uint existing))
+                    return existing;
+
+                var v = new GenericVertex { Clr = Vector4.One, Weights = new Vector4(1, 0, 0, 0) };
+                foreach (var sem in layout.Semantics)
+                {
+                    if (sem.BufIdx >= layout.BufferIndices.Count)
+                        continue;
+                    int vbIndex = (int)layout.BufferIndices[sem.BufIdx];
+                    if (vbIndex < 0 || vbIndex >= _data.VertexBuffers.Count)
+                        continue;
+
+                    var vb = _data.VertexBuffers[vbIndex];
+                    int offset = (int)globalVertIdx * vb.Stride + sem.Offset;
+                    Vector4 val = vb.ReadVec4(offset, sem.Format);
+
+                    switch (sem.Type)
+                    {
+                        case G1MSemanticType.POSITION:
+                            v.Pos = (hasQuant && sem.Format == EG1MGVADatatype.VADataType_UShort_x4)
+                                ? qBounds.Dequantize(val.Xyz)
+                                : val.Xyz;
+                            break;
+                        case G1MSemanticType.NORMAL:
+                            v.Nrm = val.Xyz;
+                            break;
+                        case G1MSemanticType.TEXCOORD:
+                            if (sem.Layer == 0)
+                                v.UV0 = val.Xy;
+                            break;
+                        case G1MSemanticType.BLENDWEIGHT:
+                            v.Weights = val;
+                            break;
+                        case G1MSemanticType.BLENDINDICES:
+                            v.Bones = Remap(val, bindSet, palette);
+                            break;
+                        case G1MSemanticType.TANGENT:
+                            v.Tan = val;
+                            break;
+                        case G1MSemanticType.BINORMAL:
+                            v.Bit = val;
+                            break;
+                        case G1MSemanticType.COLOR:
+                            if (sem.Layer == 0)
+                                v.Clr = val;
+                            break;
+                    }
+                }
+
+                uint localIdx = (uint)mesh.Vertices.Count;
+                mesh.Vertices.Add(v);
+                globalToLocal[globalVertIdx] = localIdx;
+                return localIdx;
+            }
+
+            uint[] ibData = ib.GetIndices(0, ib.Count);
+            bool hasMeta = _data.MeshletMeta.Count == _data.Meshlets.Count;
+
+            for (int m = lod0Start; m < lod0End; m++)
+            {
+                if (hasMeta && _data.MeshletMeta[m].SubmeshIndex != sm.ID)
+                    continue;
+
+                var desc = _data.Meshlets[m];
+                for (uint t = 0; t < desc.PrimCount; t++)
+                {
+                    int triIdx = (int)(desc.PrimOffset + t);
+                    if (triIdx < 0 || triIdx >= _data.MeshletTriangles.Count)
+                        break;
+
+                    uint packed = _data.MeshletTriangles[triIdx];
+                    uint li0 = packed & 0x3FF;
+                    uint li1 = (packed >> 10) & 0x3FF;
+                    uint li2 = (packed >> 20) & 0x3FF;
+
+                    uint ii0 = desc.VertOffset + li0;
+                    uint ii1 = desc.VertOffset + li1;
+                    uint ii2 = desc.VertOffset + li2;
+                    if (ii0 >= ibData.Length || ii1 >= ibData.Length || ii2 >= ibData.Length)
+                        continue;
+
+                    mesh.Triangles.Add(GetOrAddVertex(ibData[ii0]));
+                    mesh.Triangles.Add(GetOrAddVertex(ibData[ii1]));
+                    mesh.Triangles.Add(GetOrAddVertex(ibData[ii2]));
+                }
+            }
+
+            Log($"[Meshlet] SM[{sm.ID}] verts={mesh.Vertices.Count} tris={mesh.Triangles.Count / 3} quantized={hasQuant}");
+            return mesh;
+        }
+
         private void PrecomputeNunoBones()
         {
             _nunoWorldPoints.Clear();
@@ -409,65 +593,92 @@ namespace RDBExplorer.Core.Formats.G1M
             if (_data.Skeleton == null || _data.Skeleton.Count == 0)
                 return;
 
-            _boneWorldPositions = new Vector3[_data.Skeleton.Count];
-            _boneWorldRotations = new Quaternion[_data.Skeleton.Count];
+            int count = _data.Skeleton.Count;
+            _boneWorldPositions = new Vector3[count];
+            _boneWorldRotations = new Quaternion[count];
+            bool[] computed = new bool[count];
+            bool[] visiting = new bool[count];
 
-            for (int i = 0; i < _data.Skeleton.Count; i++)
+            void ComputeBone(int i)
             {
-                var b = _data.Skeleton[i];
+                if (computed[i] || visiting[i])
+                    return;
+                visiting[i] = true;
 
-                if (b.ParentIndex >= 0 && b.ParentIndex < i)
+                var b = _data.Skeleton[i];
+                Quaternion localRot = b.Rotation.LengthSquared > 1e-8f ? b.Rotation.Normalized() : Quaternion.Identity;
+
+                if (b.ParentIndex >= 0 && b.ParentIndex < count && b.ParentIndex != i)
                 {
+                    ComputeBone(b.ParentIndex);
                     Vector3 rotatedPos = Vector3.Transform(b.Position, _boneWorldRotations[b.ParentIndex]);
                     _boneWorldPositions[i] = _boneWorldPositions[b.ParentIndex] + rotatedPos;
-
-                    _boneWorldRotations[i] = _boneWorldRotations[b.ParentIndex] * b.Rotation;
-                    _boneWorldRotations[i].Normalize();
+                    _boneWorldRotations[i] = (_boneWorldRotations[b.ParentIndex] * localRot).Normalized();
                 }
                 else
                 {
                     _boneWorldPositions[i] = b.Position;
-                    _boneWorldRotations[i] = b.Rotation;
+                    _boneWorldRotations[i] = localRot;
                 }
+
+                visiting[i] = false;
+                computed[i] = true;
             }
+
+            for (int i = 0; i < count; i++)
+                ComputeBone(i);
         }
-        private Vector4 Remap(Vector4 raw, List<uint> palette)
+
+        private Vector4 Remap(Vector4 raw, G1MBoneBindSet? bindSet, List<uint>? palette)
         {
-            if (palette == null)
-            {
-                return new Vector4(
-                    (int)(raw.X / 3),
-                    (int)(raw.Y / 3),
-                    (int)(raw.Z / 3),
-                    (int)(raw.W / 3)
-                );
-            }
             return new Vector4(
-                GetPal(raw.X, palette),
-                GetPal(raw.Y, palette),
-                GetPal(raw.Z, palette),
-                GetPal(raw.W, palette)
+                ResolveLocalBoneIndex(raw.X, bindSet, palette),
+                ResolveLocalBoneIndex(raw.Y, bindSet, palette),
+                ResolveLocalBoneIndex(raw.Z, bindSet, palette),
+                ResolveLocalBoneIndex(raw.W, bindSet, palette)
             );
         }
 
-        private float GetPal(float val, List<uint> p)
+        private float ResolveLocalBoneIndex(float val, G1MBoneBindSet? bindSet, List<uint>? palette)
         {
-            int idx = (int)val / 3;
-            return (idx >= 0 && idx < p.Count) ? p[idx] : 0;
+            int idx = (int)Math.Round(val / 3.0f);
+            if (bindSet != null && idx >= 0 && idx < bindSet.Binds.Count)
+            {
+                int localId = bindSet.Binds[idx].BoneId;
+                if (localId >= 0 && localId < _data.Skeleton.Count)
+                    return localId;
+            }
+            if (palette != null && idx >= 0 && idx < palette.Count)
+            {
+                int globalOrLocal = (int)palette[idx];
+                if (_data.GlobalToLocalBone.TryGetValue(globalOrLocal, out int mappedLocal))
+                    return mappedLocal;
+                return globalOrLocal;
+            }
+            return idx;
         }
 
-        private Vector3[] GetNunoWorldPoints(uint nunoIndex)
+        private Vector3[] GetClothWorldPoints(INunoEntry entry)
         {
-            var entry = _data.NunoEntries[(int)nunoIndex];
             Vector3[] worldPts = new Vector3[entry.ControlPoints.Count];
+            if (_boneWorldPositions == null || _boneWorldPositions.Length == 0)
+            {
+                for (int i = 0; i < entry.ControlPoints.Count; i++)
+                    worldPts[i] = entry.ControlPoints[i].Xyz;
+                return worldPts;
+            }
 
-            uint globalParentIdx = entry.ParentID;
+            int localParentIdx = (int)entry.ParentID;
+            if (_data.GlobalToLocalBone.TryGetValue(localParentIdx, out int mapped))
+                localParentIdx = mapped;
+            else if (entry.ParentID < _data.BoneIDList.Length && _data.BoneIDList[entry.ParentID] != 0xFFFF)
+                localParentIdx = _data.BoneIDList[entry.ParentID];
 
-            if (globalParentIdx >= _boneWorldPositions.Length)
-                globalParentIdx = 0;
+            if (localParentIdx < 0 || localParentIdx >= _boneWorldPositions.Length)
+                localParentIdx = 0;
 
-            Vector3 pPos = _boneWorldPositions[globalParentIdx];
-            Quaternion pRot = _boneWorldRotations[globalParentIdx];
+            Vector3 pPos = _boneWorldPositions[localParentIdx];
+            Quaternion pRot = _boneWorldRotations[localParentIdx];
 
             for (int i = 0; i < entry.ControlPoints.Count; i++)
             {
@@ -475,5 +686,8 @@ namespace RDBExplorer.Core.Formats.G1M
             }
             return worldPts;
         }
+
+        private Vector3[] GetNunoWorldPoints(uint nunoIndex)
+            => GetClothWorldPoints(_data.NunoEntries[(int)nunoIndex]);
     }
 }

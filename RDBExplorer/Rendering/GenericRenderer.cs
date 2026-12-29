@@ -244,7 +244,7 @@ namespace Metanoia.Rendering
                 GL.Begin(PrimitiveType.Lines);
                 foreach (var bone in Skeleton.Bones)
                 {
-                    if (bone.ParentIndex < 0) continue;
+                    if (bone.ParentIndex < 0 || bone.ParentIndex >= Skeleton.Bones.Count) continue;
                     GL.Color3(0f, 0f, 1f);
                     GL.Vertex3(Vector3.TransformPosition(Vector3.Zero,
                         Skeleton.GetWorldTransform(bone, true)));

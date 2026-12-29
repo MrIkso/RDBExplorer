@@ -113,10 +113,19 @@ namespace Metanoia.Modeling
         {
             if (Bone == null)
                 return Matrix4.Identity;
-            if (Bone.ParentIndex == -1)
-                return Bone.GetTransform(animated);
-            else
-                return Bone.GetTransform(animated) * GetWorldTransform(Bones[Bone.ParentIndex], animated);
+
+            Matrix4 world = Bone.GetTransform(animated);
+            int parentIndex = Bone.ParentIndex;
+            int guard = 0;
+
+            while (parentIndex >= 0 && parentIndex < Bones.Count && guard++ < Bones.Count)
+            {
+                var parent = Bones[parentIndex];
+                world = world * parent.GetTransform(animated);
+                parentIndex = parent.ParentIndex;
+            }
+
+            return world;
         }
 
         public int IndexOf(GenericBone Bone)
@@ -219,7 +228,9 @@ namespace Metanoia.Modeling
         {
             if (animated && AnimatedTransform != Matrix4.Identity)
                 return AnimatedTransform;
-            return Matrix4.CreateScale(Scale) * Matrix4.CreateFromQuaternion(QuaternionRotation) * Matrix4.CreateTranslation(Position);
+
+            Quaternion rot = Rotation.LengthSquared > 1e-8f ? Rotation.Normalized() : Quaternion.Identity;
+            return Matrix4.CreateScale(Scale) * Matrix4.CreateFromQuaternion(rot) * Matrix4.CreateTranslation(Position);
         }
 
         public Matrix4 Transform

@@ -8,4 +8,6 @@ public class G1MBoneInternal
     public Vector3 Scale;
     public Quaternion Rotation;
     public int ParentIndex;
+    public float Length;
+    public long FileOffset;
 }

@@ -20,6 +20,7 @@ namespace Metanoia.Rendering
         private float _distance = 100f;
         private Vector3 _defaultTarget = Vector3.Zero;
         private float _defaultDistance = 100f;
+        private float _floorY = 0f;
 
         private bool ShowBones = false;
 
@@ -128,6 +129,7 @@ namespace Metanoia.Rendering
             {
                 _defaultTarget = (min + max) * 0.5f;
                 _defaultDistance = (max - min).Length * 1.5f;
+                _floorY = min.Y;
                 if (_defaultDistance < 1f)
                     _defaultDistance = 10f;
 
@@ -352,10 +354,10 @@ namespace Metanoia.Rendering
                 float t = i * unit;
                 bool isAxis = (i == 0);
                 GL.Color3(isAxis ? 0.6f : 0.3f, isAxis ? 0.6f : 0.3f, isAxis ? 0.6f : 0.3f);
-                GL.Vertex3(-size, _target.Y - _defaultDistance * 0.3f, t);
-                GL.Vertex3(size, _target.Y - _defaultDistance * 0.3f, t);
-                GL.Vertex3(t, _target.Y - _defaultDistance * 0.3f, -size);
-                GL.Vertex3(t, _target.Y - _defaultDistance * 0.3f, size);
+                GL.Vertex3(-size, _floorY, t);
+                GL.Vertex3(size, _floorY, t);
+                GL.Vertex3(t, _floorY, -size);
+                GL.Vertex3(t, _floorY, size);
             }
             GL.End();
 
